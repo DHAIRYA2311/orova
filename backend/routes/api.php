@@ -27,6 +27,7 @@ use App\Http\Controllers\Api\AdminTelemetryController;
 use App\Http\Controllers\Api\AdminNotificationController;
 use App\Http\Controllers\Api\AdminUserController;
 use App\Http\Controllers\Api\AdminSecurityController;
+use App\Http\Controllers\Api\SystemSetupController;
 
 /*
 |--------------------------------------------------------------------------
@@ -106,6 +107,9 @@ Route::prefix('public')->group(function () {
 
 // Root-level public settings
 Route::get('/settings', [AdminSettingController::class, 'publicSettings']);
+
+// One-time browser database seed endpoint (protected by SEED_SECRET_KEY)
+Route::get('/setup/seed', [SystemSetupController::class, 'seed'])->middleware('throttle:5,1');
 
 /*
 |--------------------------------------------------------------------------
