@@ -1,0 +1,789 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\ProductVariant;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
+
+class AdminOrderController extends Controller
+{
+    /**
+     * Get paginated orders list with status tabs & KPI metrics
+     */
+    public function index(Request $request)
+    {
+        $status = $request->query('status', 'all');
+        $source = $request->query('source', '');
+        $search = $request->query('search', '');
+        $paymentStatus = $request->query('payment_status', '');
+        $callVerified = $request->query('call_verified', '');
+        $perPage = intval($request->query('per_page', 20));
+
+        $query = Order::with(['items.product', 'items.variant', 'callVerifier:id,name', 'paymentVerifier:id,name']);
+
+        // Filter by Order Lifecycle Status
+        if ($status && $status !== 'all') {
+            $query->where('status', $status);
+        }
+
+        // Filter by Channel Source (web_store | flipkart | b2b_manual | phone | whatsapp)
+        if ($source && $source !== 'all') {
+            $query->where('source', $source);
+        }
+
+        // Filter by Payment Status
+        if ($paymentStatus) {
+            $query->where('payment_status', $paymentStatus);
+        }
+
+        // Filter by Call Verification Status
+        if ($callVerified !== '') {
+            $query->where('call_verified', filter_var($callVerified, FILTER_VALIDATE_BOOLEAN));
+        }
+
+        // Search Filter
+        if ($search) {
+            $query->where(function ($q) use ($search) {
+                $q->where('order_number', 'LIKE', "%{$search}%")
+                  ->orWhere('external_order_id', 'LIKE', "%{$search}%")
+                  ->orWhere('tracking_number', 'LIKE', "%{$search}%")
+                  ->orWhere('customer_name', 'LIKE', "%{$search}%")
+                  ->orWhere('customer_phone', 'LIKE', "%{$search}%")
+                  ->orWhere('customer_email', 'LIKE', "%{$search}%")
+                  ->orWhere('shipping_city', 'LIKE', "%{$search}%")
+                  ->orWhere('payment_reference_id', 'LIKE', "%{$search}%");
+            });
+        }
+
+        $orders = $query->orderBy('id', 'desc')->paginate($perPage);
+
+        // Overall Lifecycle Metrics for Top Tab Badges & Quick Stats
+        $today = now()->startOfDay();
+        $metrics = [
+            'total_orders' => Order::count(),
+            'pending_verification' => Order::where('status', 'pending_verification')->count(),
+            'confirmed' => Order::where('status', 'confirmed')->count(),
+            'packed' => Order::where('status', 'packed')->count(),
+            'shipped' => Order::where('status', 'shipped')->count(),
+            'delivered' => Order::where('status', 'delivered')->count(),
+            'cancelled' => Order::where('status', 'cancelled')->count(),
+            'today_orders_count' => Order::where('created_at', '>=', $today)->count(),
+            'today_sales_value' => Order::where('created_at', '>=', $today)
+                ->where('status', '!=', 'cancelled')
+                ->sum('total_amount'),
+            'channel_counts' => [
+                'web_store' => Order::where('source', 'web_store')->count(),
+                'flipkart' => Order::where('source', 'flipkart')->count(),
+                'b2b_manual' => Order::whereIn('source', ['b2b_manual', 'phone', 'whatsapp'])->count(),
+            ],
+        ];
+
+        return response()->json([
+            'orders' => $orders,
+            'metrics' => $metrics,
+        ]);
+    }
+
+    /**
+     * Get single order details with full items, variants, and audit timeline
+     */
+    public function show($id)
+    {
+        $order = Order::with([
+            'items.product',
+            'items.variant',
+            'customer:id,name,email,phone',
+            'callVerifier:id,name',
+            'paymentVerifier:id,name',
+            'statusLogs.user:id,name',
+        ])->findOrFail($id);
+
+        return response()->json([
+            'order' => $order,
+        ]);
+    }
+
+    /**
+     * Verify Call & Accept Payment
+     * Core user requirement: Staff calls customer to confirm, verifies UPI QR payment,
+     * then accepts and transitions order to 'confirmed', automatically deducting shelf stock!
+     */
+    public function verifyCallAndPayment(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'call_verified' => 'required|boolean',
+            'call_notes' => 'nullable|string|max:500',
+            'payment_verified' => 'required|boolean',
+            'payment_reference_id' => 'nullable|string|max:100',
+            'admin_notes' => 'nullable|string|max:500',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please provide valid verification details.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $order = Order::with('items.variant')->findOrFail($id);
+
+        if ($order->status === 'cancelled') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Cannot verify a cancelled order.',
+            ], 422);
+        }
+
+        return DB::transaction(function () use ($request, $order) {
+            $user = auth()->user();
+
+            // 1. Check & Deduct Shelf Stock for all items (if not previously deducted)
+            // Stock is deducted upon confirmation
+            if ($order->status === 'pending_verification') {
+                foreach ($order->items as $item) {
+                    $variant = ProductVariant::lockForUpdate()->find($item->product_variant_id);
+                    if ($variant) {
+                        if ($variant->stock_quantity < $item->quantity) {
+                            return response()->json([
+                                'success' => false,
+                                'message' => "Cannot confirm order. Insufficient shelf inventory for {$item->product_name} ({$item->variant_name}). Available: {$variant->stock_quantity}, Required: {$item->quantity}.",
+                            ], 422);
+                        }
+                        // Decrement stock
+                        $variant->decrement('stock_quantity', $item->quantity);
+                    }
+                }
+            }
+
+            // 2. Update Verification & Payment Records
+            $order->call_verified = $request->call_verified;
+            $order->call_verified_at = now();
+            $order->call_verified_by = $user ? $user->id : null;
+            if ($request->filled('call_notes')) {
+                $order->call_notes = $request->call_notes;
+            }
+
+            if ($request->payment_verified) {
+                $order->payment_status = 'verified';
+                $order->payment_verified_at = now();
+                $order->payment_verified_by = $user ? $user->id : null;
+            }
+
+            if ($request->filled('payment_reference_id')) {
+                $order->payment_reference_id = $request->payment_reference_id;
+            }
+
+            if ($request->filled('admin_notes')) {
+                $order->admin_notes = $request->admin_notes;
+            }
+
+            // 3. Transition Status to Confirmed
+            $order->status = 'confirmed';
+            $order->confirmed_at = now();
+            $order->save();
+
+            // 4. Log Status Transition
+            $utrNote = $order->payment_reference_id ? "UTR: {$order->payment_reference_id}." : "";
+            $order->logStatusTransition(
+                'confirmed',
+                'call_and_payment_verified',
+                "Phone call confirmed with customer by " . ($user ? $user->name : 'Admin') . ". Payment verified. {$utrNote} Ready-shelf stock reserved and deducted.",
+                $user ? $user->id : null
+            );
+
+            DB::afterCommit(function () use ($order, $user, $request) {
+                if ($order->source !== 'flipkart') {
+                    \App\Services\CustomerNotificationService::sendOrderConfirmedEmail($order);
+                }
+                \App\Services\SecurityService::logAudit(
+                    'order.payment_verified',
+                    'orders',
+                    "Verified call & payment for Order {$order->order_number} (₹{$order->total_amount})",
+                    $user,
+                    ['severity' => 'info', 'target_type' => 'order', 'target_id' => $order->id, 'target_label' => $order->order_number, 'request' => $request]
+                );
+            });
+
+            return response()->json([
+                'success' => true,
+                'message' => "Order {$order->order_number} successfully verified and confirmed! Ready for packing.",
+                'order' => $order->fresh(['items.variant', 'callVerifier:id,name', 'paymentVerifier:id,name']),
+            ]);
+        });
+    }
+
+    /**
+     * Transition Order Status: Packed -> Shipped -> Delivered -> Cancelled
+     */
+    public function updateStatus(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'status' => 'required|string|in:confirmed,packed,shipped,delivered,cancelled',
+            'courier_partner' => 'nullable|string|max:100',
+            'tracking_number' => 'nullable|string|max:100',
+            'tracking_url' => 'nullable|string|max:300',
+            'cancel_reason' => 'nullable|string|max:500',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid status transition parameters.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $order = Order::with('items.variant')->findOrFail($id);
+        $newStatus = $request->status;
+        $user = auth()->user();
+
+        return DB::transaction(function () use ($request, $order, $newStatus, $user) {
+            $fromStatus = $order->status;
+
+            if ($newStatus === 'confirmed') {
+                if ($fromStatus === 'pending_verification') {
+                    foreach ($order->items as $item) {
+                        $variant = ProductVariant::lockForUpdate()->find($item->product_variant_id);
+                        if ($variant) {
+                            if ($variant->stock_quantity < $item->quantity) {
+                                return response()->json([
+                                    'success' => false,
+                                    'message' => "Cannot confirm order. Insufficient shelf inventory for {$item->product_name} ({$item->variant_name}). Available: {$variant->stock_quantity}, Required: {$item->quantity}.",
+                                ], 422);
+                            }
+                            $variant->decrement('stock_quantity', $item->quantity);
+                        }
+                    }
+                }
+                $order->status = 'confirmed';
+                $order->confirmed_at = $order->confirmed_at ?: now();
+                $order->save();
+
+                $order->logStatusTransition(
+                    'confirmed',
+                    'order_confirmed',
+                    $request->notes ?: "Order confirmed and queued for packing.",
+                    $user ? $user->id : null
+                );
+
+                DB::afterCommit(function () use ($order) {
+                    if ($order->source !== 'flipkart') {
+                        \App\Services\CustomerNotificationService::sendOrderConfirmedEmail($order);
+                    }
+                });
+            } elseif ($newStatus === 'packed') {
+                $order->status = 'packed';
+                $order->packed_at = now();
+                $order->save();
+
+                $order->logStatusTransition(
+                    'packed',
+                    'order_packed',
+                    $request->notes ?: "Pouches inspected and sealed into protective shipping parcel.",
+                    $user ? $user->id : null
+                );
+            } elseif ($newStatus === 'shipped') {
+                $order->status = 'shipped';
+                $order->shipped_at = now();
+                $order->courier_partner = $request->courier_partner ?: $order->courier_partner ?: 'Delhivery';
+                $order->tracking_number = $request->tracking_number ?: $order->tracking_number ?: \App\Services\DocumentNumberService::generateShipmentId();
+                $order->tracking_url = $request->tracking_url ?: $order->tracking_url;
+                $order->save();
+
+                $order->logStatusTransition(
+                    'shipped',
+                    'order_shipped',
+                    "Dispatched via {$order->courier_partner}. AWB / Tracking #: " . ($order->tracking_number ?: 'Pending') . ".",
+                    $user ? $user->id : null
+                );
+            } elseif ($newStatus === 'delivered') {
+                $order->status = 'delivered';
+                $order->delivered_at = now();
+                $order->save();
+
+                $order->logStatusTransition(
+                    'delivered',
+                    'order_delivered',
+                    $request->notes ?: "Package successfully handed over to customer.",
+                    $user ? $user->id : null
+                );
+
+                DB::afterCommit(function () use ($order) {
+                    if ($order->source !== 'flipkart') {
+                        \App\Services\CustomerNotificationService::sendOrderDeliveredReviewEmail($order);
+                    }
+                });
+            } elseif ($newStatus === 'cancelled') {
+                // Restore deducted stock if order was confirmed or packed
+                if (in_array($fromStatus, ['confirmed', 'packed', 'shipped'])) {
+                    foreach ($order->items as $item) {
+                        $variant = ProductVariant::find($item->product_variant_id);
+                        if ($variant) {
+                            $variant->increment('stock_quantity', $item->quantity);
+                        }
+                    }
+                }
+
+                $order->status = 'cancelled';
+                $order->cancelled_at = now();
+                $order->cancel_reason = $request->cancel_reason ?: 'Cancelled by store admin';
+                $order->save();
+
+                $order->logStatusTransition(
+                    'cancelled',
+                    'order_cancelled',
+                    "Order cancelled. Reason: {$order->cancel_reason}. Inventory restocked to ready shelf.",
+                    $user ? $user->id : null
+                );
+            }
+
+            \App\Services\SecurityService::logAudit(
+                'order.status_' . $newStatus,
+                'orders',
+                "Order {$order->order_number} transitioned from {$fromStatus} to {$newStatus}",
+                $user,
+                [
+                    'severity' => $newStatus === 'cancelled' ? 'warning' : 'info',
+                    'target_type' => 'order',
+                    'target_id' => $order->id,
+                    'target_label' => $order->order_number,
+                    'request' => $request,
+                ]
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => "Order {$order->order_number} status updated to {$newStatus}.",
+                'order' => $order->fresh(['items.variant', 'statusLogs.user:id,name']),
+            ]);
+        });
+    }
+
+    /**
+     * Create Manual / B2B Wholesale / Flipkart Marketplace Order
+     */
+    public function store(Request $request)
+    {
+        $source = $request->input('source', 'b2b_manual');
+        $isFlipkart = $source === 'flipkart';
+
+        $validator = Validator::make($request->all(), [
+            'source' => 'nullable|string|in:web_store,flipkart,b2b_manual,phone,whatsapp',
+            'external_order_id' => $isFlipkart ? 'required|string|max:100' : 'nullable|string|max:100',
+            'external_order_item_id' => 'nullable|string|max:100',
+            'customer_name' => $isFlipkart ? 'nullable|string|max:150' : 'required|string|max:150',
+            'customer_phone' => $isFlipkart ? 'nullable|string|max:30' : 'required|string|max:20',
+            'customer_email' => 'nullable|email|max:150',
+            'shipping_address' => $isFlipkart ? 'nullable|string|max:500' : 'required|string|max:500',
+            'shipping_city' => $isFlipkart ? 'nullable|string|max:100' : 'required|string|max:100',
+            'shipping_state' => $isFlipkart ? 'nullable|string|max:100' : 'required|string|max:100',
+            'shipping_pincode' => $isFlipkart ? 'nullable|string|max:10' : 'required|string|max:10',
+            'items' => 'required|array|min:1',
+            'items.*.product_variant_id' => 'required|exists:product_variants,id',
+            'items.*.quantity' => 'required|integer|min:1',
+            'items.*.unit_price' => 'nullable|numeric|min:0',
+            'shipping_charge' => 'nullable|numeric|min:0',
+            'discount_amount' => 'nullable|numeric|min:0',
+            'marketplace_fee' => 'nullable|numeric|min:0',
+            'courier_partner' => 'nullable|string|max:100',
+            'tracking_number' => 'nullable|string|max:100',
+            'payment_method' => 'nullable|string|in:upi_qr,cod,bank_transfer,b2b_credit,marketplace_prepaid',
+            'payment_status' => 'nullable|string|in:pending,verified',
+            'payment_reference_id' => 'nullable|string|max:100',
+            'admin_notes' => 'nullable|string|max:500',
+            'auto_confirm' => 'nullable|boolean',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please provide valid order details.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        if ($isFlipkart && $request->filled('external_order_id')) {
+            $extId = trim((string) $request->external_order_id);
+            if (Order::where('source', 'flipkart')->where('external_order_id', $extId)->exists()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Flipkart Order {$extId} is already recorded in OROVA.",
+                ], 422);
+            }
+        }
+
+        return DB::transaction(function () use ($request, $source, $isFlipkart) {
+            $user = auth()->user();
+            $itemsData = $request->items;
+            $itemsSubtotal = 0.00;
+            $totalTax = 0.00;
+            $preparedItems = [];
+
+            foreach ($itemsData as $row) {
+                $variant = ProductVariant::with('product')->lockForUpdate()->findOrFail($row['product_variant_id']);
+                $qty = intval($row['quantity']);
+                $unitPrice = isset($row['unit_price']) && floatval($row['unit_price']) > 0
+                    ? floatval($row['unit_price'])
+                    : floatval($variant->selling_price);
+
+                $lineSubtotal = round($unitPrice * $qty, 2);
+                $taxRate = floatval($variant->tax_rate ?? 5.00);
+                $taxComponent = round($lineSubtotal - ($lineSubtotal / (1 + ($taxRate / 100))), 2);
+
+                $itemsSubtotal += $lineSubtotal;
+                $totalTax += $taxComponent;
+
+                $preparedItems[] = [
+                    'variant' => $variant,
+                    'quantity' => $qty,
+                    'unit_price' => $unitPrice,
+                    'line_subtotal' => $lineSubtotal,
+                    'tax_rate' => $taxRate,
+                    'tax_amount' => $taxComponent,
+                ];
+            }
+
+            $shippingCharge = floatval($request->shipping_charge ?? 0.00);
+            $discountAmount = floatval($request->discount_amount ?? 0.00);
+            $totalAmount = max(0, $itemsSubtotal + $shippingCharge - $discountAmount);
+            $marketplaceFee = round(floatval($request->marketplace_fee ?? 0.00), 2);
+            $netSettlement = max(0, round($totalAmount - $marketplaceFee, 2));
+
+            $autoConfirm = filter_var($request->auto_confirm, FILTER_VALIDATE_BOOLEAN);
+            $orderNumber = Order::generateOrderNumber();
+
+            $defaultEmail = $isFlipkart ? 'flipkart@marketplace.local' : 'b2b@orova.in';
+            $defaultPaymentMethod = $isFlipkart ? 'marketplace_prepaid' : 'b2b_credit';
+
+            $order = Order::create([
+                'order_number' => $orderNumber,
+                'external_order_id' => $request->filled('external_order_id') ? trim((string) $request->external_order_id) : null,
+                'external_order_item_id' => $request->filled('external_order_item_id') ? trim((string) $request->external_order_item_id) : null,
+                'customer_name' => trim((string) ($request->customer_name ?: ($isFlipkart ? 'Flipkart Buyer' : 'Customer'))),
+                'customer_email' => $request->customer_email ?: $defaultEmail,
+                'customer_phone' => trim((string) ($request->customer_phone ?: ($isFlipkart ? 'Flipkart Masked' : ''))),
+                'shipping_address' => trim((string) ($request->shipping_address ?: ($isFlipkart ? 'Flipkart Fulfillment Address' : ''))),
+                'shipping_city' => trim((string) ($request->shipping_city ?: 'India')),
+                'shipping_state' => trim((string) ($request->shipping_state ?: 'India')),
+                'shipping_pincode' => trim((string) ($request->shipping_pincode ?: '000000')),
+                'shipping_country' => 'India',
+                'items_subtotal' => $itemsSubtotal,
+                'shipping_charge' => $shippingCharge,
+                'discount_amount' => $discountAmount,
+                'tax_amount' => $totalTax,
+                'total_amount' => $totalAmount,
+                'marketplace_fee' => $marketplaceFee,
+                'net_settlement_amount' => $netSettlement,
+                'courier_partner' => $request->courier_partner ?: ($isFlipkart ? 'Ekart Logistics' : null),
+                'tracking_number' => $request->tracking_number ?: null,
+                'payment_method' => $request->payment_method ?: $defaultPaymentMethod,
+                'payment_status' => $request->payment_status ?: ($isFlipkart ? 'verified' : 'pending'),
+                'payment_reference_id' => $request->payment_reference_id ?: ($request->filled('external_order_id') ? trim((string) $request->external_order_id) : null),
+                'status' => $autoConfirm ? 'confirmed' : 'pending_verification',
+                'confirmed_at' => $autoConfirm ? now() : null,
+                'call_verified' => $autoConfirm,
+                'call_verified_at' => $autoConfirm ? now() : null,
+                'call_verified_by' => $autoConfirm && $user ? $user->id : null,
+                'admin_notes' => $request->admin_notes,
+                'source' => $source,
+            ]);
+
+            foreach ($preparedItems as $prep) {
+                $variant = $prep['variant'];
+                $order->items()->create([
+                    'product_id' => $variant->product_id,
+                    'product_variant_id' => $variant->id,
+                    'product_name' => $variant->product->name,
+                    'variant_name' => $variant->name ?: "{$variant->weight_grams}g Pouch",
+                    'weight_grams' => $variant->weight_grams ?: 0,
+                    'sku' => $variant->sku,
+                    'hsn_code' => $variant->hsn_code ?: '07129090',
+                    'unit_price' => $prep['unit_price'],
+                    'quantity' => $prep['quantity'],
+                    'tax_rate' => $prep['tax_rate'],
+                    'tax_amount' => $prep['tax_amount'],
+                    'total_price' => $prep['line_subtotal'],
+                ]);
+
+                if ($autoConfirm) {
+                    $variant->decrement('stock_quantity', $prep['quantity']);
+                }
+            }
+
+            $channelLabel = $isFlipkart ? 'Flipkart Marketplace' : 'Manual / B2B';
+            $order->logStatusTransition(
+                $order->status,
+                $isFlipkart ? 'flipkart_order_created' : 'b2b_order_created',
+                "{$channelLabel} order logged by " . ($user ? $user->name : 'Staff')
+                    . ($order->external_order_id ? " (Flipkart ID: {$order->external_order_id})" : '')
+                    . ($autoConfirm ? ' with immediate stock deduction.' : '.'),
+                $user ? $user->id : null
+            );
+
+            DB::afterCommit(function () use ($order, $autoConfirm, $isFlipkart) {
+                if (!$isFlipkart && $order->customer_email && strtolower($order->customer_email) !== 'b2b@orova.in') {
+                    if ($autoConfirm) {
+                        \App\Services\CustomerNotificationService::sendOrderConfirmedEmail($order);
+                    } else {
+                        \App\Services\CustomerNotificationService::sendOrderPlacedEmail($order);
+                    }
+                }
+            });
+
+            return response()->json([
+                'success' => true,
+                'message' => "Order {$order->order_number}" . ($order->external_order_id ? " (Flipkart {$order->external_order_id})" : '') . " created successfully.",
+                'order' => $order->fresh('items.variant'),
+            ], 201);
+        });
+    }
+
+    /**
+     * Bulk Import Flipkart Seller Hub Orders from parsed CSV/TSV rows.
+     * Groups multi-item lines sharing the same Flipkart Order ID into one Order.
+     */
+    public function importFlipkartCsv(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'rows' => 'required|array|min:1|max:500',
+            'rows.*.external_order_id' => 'required|string|max:100',
+            'rows.*.product_variant_id' => 'required|exists:product_variants,id',
+            'rows.*.quantity' => 'required|integer|min:1',
+            'rows.*.unit_price' => 'nullable|numeric|min:0',
+            'rows.*.shipping_charge' => 'nullable|numeric|min:0',
+            'rows.*.marketplace_fee' => 'nullable|numeric|min:0',
+            'rows.*.customer_name' => 'nullable|string|max:150',
+            'rows.*.customer_phone' => 'nullable|string|max:30',
+            'rows.*.shipping_address' => 'nullable|string|max:500',
+            'rows.*.shipping_city' => 'nullable|string|max:100',
+            'rows.*.shipping_state' => 'nullable|string|max:100',
+            'rows.*.shipping_pincode' => 'nullable|string|max:10',
+            'rows.*.payment_method' => 'nullable|string|in:cod,marketplace_prepaid,upi_qr',
+            'rows.*.courier_partner' => 'nullable|string|max:100',
+            'rows.*.tracking_number' => 'nullable|string|max:100',
+            'rows.*.external_order_item_id' => 'nullable|string|max:100',
+            'rows.*.order_date' => 'nullable|date',
+            'auto_confirm' => 'nullable|boolean',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Some Flipkart CSV rows are missing required fields or mapped SKUs.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $autoConfirm = $request->has('auto_confirm')
+            ? filter_var($request->auto_confirm, FILTER_VALIDATE_BOOLEAN)
+            : true;
+        $user = auth()->user();
+
+        // Group rows by Flipkart Order ID cleanly so multi-SKU orders combine into 1 Order
+        $grouped = [];
+        foreach ($request->rows as $row) {
+            $extId = trim((string) $row['external_order_id']);
+            $grouped[$extId][] = $row;
+        }
+
+        $existingExtIds = Order::where('source', 'flipkart')
+            ->whereIn('external_order_id', array_keys($grouped))
+            ->pluck('external_order_id')
+            ->map(fn ($id) => strtolower(trim((string) $id)))
+            ->all();
+        $existingLookup = array_flip($existingExtIds);
+
+        $importedOrders = [];
+        $skippedDuplicates = [];
+
+        DB::transaction(function () use ($grouped, $existingLookup, $autoConfirm, $user, &$importedOrders, &$skippedDuplicates) {
+            foreach ($grouped as $extId => $lines) {
+                if (isset($existingLookup[strtolower($extId)])) {
+                    $skippedDuplicates[] = $extId;
+                    continue;
+                }
+
+                $first = $lines[0];
+                $itemsSubtotal = 0.00;
+                $totalTax = 0.00;
+                $shippingCharge = 0.00;
+                $marketplaceFee = 0.00;
+                $preparedItems = [];
+
+                foreach ($lines as $idx => $line) {
+                    $variant = ProductVariant::with('product')->lockForUpdate()->findOrFail($line['product_variant_id']);
+                    $qty = intval($line['quantity']);
+                    $unitPrice = isset($line['unit_price']) && floatval($line['unit_price']) >= 0
+                        ? floatval($line['unit_price'])
+                        : floatval($variant->selling_price);
+                    if ($unitPrice == 0 && !isset($line['unit_price'])) {
+                        $unitPrice = floatval($variant->selling_price);
+                    }
+
+                    $lineSubtotal = round($unitPrice * $qty, 2);
+                    $taxRate = floatval($variant->tax_rate ?? 5.00);
+                    $taxComponent = round($lineSubtotal - ($lineSubtotal / (1 + ($taxRate / 100))), 2);
+
+                    $itemsSubtotal += $lineSubtotal;
+                    $totalTax += $taxComponent;
+                    if ($idx === 0 || isset($line['shipping_charge'])) {
+                        $shippingCharge += floatval($line['shipping_charge'] ?? 0);
+                    }
+                    $marketplaceFee += floatval($line['marketplace_fee'] ?? 0);
+
+                    $preparedItems[] = [
+                        'variant' => $variant,
+                        'quantity' => $qty,
+                        'unit_price' => $unitPrice,
+                        'line_subtotal' => $lineSubtotal,
+                        'tax_rate' => $taxRate,
+                        'tax_amount' => $taxComponent,
+                    ];
+                }
+
+                $totalAmount = max(0, round($itemsSubtotal + $shippingCharge, 2));
+                $marketplaceFee = round($marketplaceFee, 2);
+                $netSettlement = max(0, round($totalAmount - $marketplaceFee, 2));
+                $orderNumber = Order::generateOrderNumber();
+
+                $order = Order::create([
+                    'order_number' => $orderNumber,
+                    'external_order_id' => $extId,
+                    'external_order_item_id' => !empty($first['external_order_item_id']) ? trim((string) $first['external_order_item_id']) : null,
+                    'customer_name' => trim((string) ($first['customer_name'] ?? '')) ?: 'Flipkart Buyer',
+                    'customer_email' => 'flipkart@marketplace.local',
+                    'customer_phone' => trim((string) ($first['customer_phone'] ?? '')) ?: 'Flipkart Masked',
+                    'shipping_address' => trim((string) ($first['shipping_address'] ?? '')) ?: 'Flipkart Fulfillment Address',
+                    'shipping_city' => trim((string) ($first['shipping_city'] ?? '')) ?: 'India',
+                    'shipping_state' => trim((string) ($first['shipping_state'] ?? '')) ?: 'India',
+                    'shipping_pincode' => trim((string) ($first['shipping_pincode'] ?? '')) ?: '000000',
+                    'shipping_country' => 'India',
+                    'items_subtotal' => $itemsSubtotal,
+                    'shipping_charge' => $shippingCharge,
+                    'discount_amount' => 0.00,
+                    'tax_amount' => $totalTax,
+                    'total_amount' => $totalAmount,
+                    'marketplace_fee' => $marketplaceFee,
+                    'net_settlement_amount' => $netSettlement,
+                    'courier_partner' => trim((string) ($first['courier_partner'] ?? '')) ?: 'Ekart Logistics',
+                    'tracking_number' => !empty($first['tracking_number']) ? trim((string) $first['tracking_number']) : null,
+                    'payment_method' => $first['payment_method'] ?? 'marketplace_prepaid',
+                    'payment_status' => ($first['payment_method'] ?? '') === 'cod' ? 'pending' : 'verified',
+                    'payment_reference_id' => $extId,
+                    'status' => $autoConfirm ? 'confirmed' : 'pending_verification',
+                    'confirmed_at' => $autoConfirm ? now() : null,
+                    'call_verified' => $autoConfirm,
+                    'call_verified_at' => $autoConfirm ? now() : null,
+                    'call_verified_by' => $autoConfirm && $user ? $user->id : null,
+                    'source' => 'flipkart',
+                ]);
+
+                if (!empty($first['order_date'])) {
+                    try {
+                        $order->created_at = \Carbon\Carbon::parse($first['order_date']);
+                        $order->save();
+                    } catch (\Throwable $e) {
+                        // Keep current timestamp if CSV date format is non-standard
+                    }
+                }
+
+                foreach ($preparedItems as $prep) {
+                    $variant = $prep['variant'];
+                    $order->items()->create([
+                        'product_id' => $variant->product_id,
+                        'product_variant_id' => $variant->id,
+                        'product_name' => $variant->product->name,
+                        'variant_name' => $variant->name ?: "{$variant->weight_grams}g Pouch",
+                        'weight_grams' => $variant->weight_grams ?: 0,
+                        'sku' => $variant->sku,
+                        'hsn_code' => $variant->hsn_code ?: '07129090',
+                        'unit_price' => $prep['unit_price'],
+                        'quantity' => $prep['quantity'],
+                        'tax_rate' => $prep['tax_rate'],
+                        'tax_amount' => $prep['tax_amount'],
+                        'total_price' => $prep['line_subtotal'],
+                    ]);
+
+                    if ($autoConfirm) {
+                        $variant->decrement('stock_quantity', $prep['quantity']);
+                    }
+                }
+
+                $order->logStatusTransition(
+                    $order->status,
+                    'flipkart_csv_imported',
+                    "Imported via Flipkart Seller CSV by " . ($user ? $user->name : 'Staff') . " (Flipkart ID: {$extId}).",
+                    $user ? $user->id : null
+                );
+
+                $importedOrders[] = $order->order_number;
+            }
+        });
+
+        return response()->json([
+            'success' => true,
+            'imported_count' => count($importedOrders),
+            'skipped_count' => count($skippedDuplicates),
+            'skipped_duplicates' => $skippedDuplicates,
+            'imported_orders' => $importedOrders,
+            'message' => count($importedOrders) > 0
+                ? 'Imported ' . count($importedOrders) . ' Flipkart order(s) successfully' . (count($skippedDuplicates) > 0 ? ' (' . count($skippedDuplicates) . ' duplicates skipped).' : '.')
+                : 'No new Flipkart orders imported — all rows already existed.',
+        ], 201);
+    }
+
+    /**
+     * Thermal Packing Slip Data Format
+     */
+    public function packingSlip($id)
+    {
+        $order = Order::with(['items.product', 'items.variant'])->findOrFail($id);
+
+        $profile = \App\Models\Setting::getBrandProfile();
+
+        return response()->json([
+            'order' => $order,
+            'packing_date' => now()->format('d M Y, h:i A'),
+            'facility' => $profile['full_address'] ?: $profile['brand_name'],
+            'fssai_licence' => $profile['fssai_license_number'],
+        ]);
+    }
+
+    /**
+     * GST Tax Invoice Data Format
+     */
+    public function invoice($id)
+    {
+        $order = Order::with(['items.product', 'items.variant'])->findOrFail($id);
+        $profile = \App\Models\Setting::getBrandProfile();
+
+        $invNumber = \App\Services\DocumentNumberService::renderPattern(
+            \App\Services\DocumentNumberService::getPattern('invoice_id_pattern'),
+            ['date' => $order->created_at, 'seq' => $order->id]
+        );
+
+        $stateLabel = trim($profile['state_code'] . ($profile['state'] !== '' ? " ({$profile['state']})" : ''));
+
+        return response()->json([
+            'invoice_number' => $invNumber,
+            'invoice_date' => $order->created_at->format('d M Y'),
+            'order' => $order,
+            'company' => [
+                'name' => $profile['legal_name'],
+                'address' => $profile['full_address'],
+                'gstin' => $profile['gstin'],
+                'pan' => $profile['pan_number'],
+                'state_code' => $stateLabel,
+                'email' => $profile['support_email'],
+                'phone' => $profile['support_phone'],
+            ],
+        ]);
+    }
+}

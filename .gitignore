@@ -1,0 +1,61 @@
+# Environment & secrets (keep *.example templates tracked)
+.env
+.env.local
+.env.backup
+.env.production
+*.pem
+*.key
+
+# Dependencies & builds
+node_modules/
+vendor/
+frontend/dist/
+frontend/.output/
+frontend/.tanstack/
+frontend/.nitro/
+frontend/.wrangler/
+frontend/.lovable/
+backend/public/build/
+backend/public/hot
+backend/public/storage
+backend/bootstrap/cache/*.php
+
+# Runtime logs, caches, sessions & local uploads
+*.log
+*.sqlite
+backend/storage/logs/*
+!backend/storage/logs/.gitignore
+backend/storage/framework/cache/*
+!backend/storage/framework/cache/.gitignore
+backend/storage/framework/sessions/*
+!backend/storage/framework/sessions/.gitignore
+backend/storage/framework/views/*
+!backend/storage/framework/views/.gitignore
+backend/storage/app/public/brand/
+backend/storage/app/public/products/
+backend/storage/app/private/
+
+# Backups & local scratch files
+backend_backup_full/
+frontend-old/
+frontend/portal_backup/
+coupon.txt
+download.pdf
+email_footer.html
+email_header.html
+pincode_IN.json
+Shipping-Label-1785162491248.pdf
+task-1010
+task.txt
+test_pw.php
+frontend/test.js
+frontend/test-error.js
+frontend/fix_ts.cjs
+frontend/replace_loaders.cjs
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
