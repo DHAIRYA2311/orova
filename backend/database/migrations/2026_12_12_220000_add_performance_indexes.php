@@ -2,15 +2,13 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
     private function addIndexIfMissing(string $table, array $columns, string $indexName): void
     {
-        $exists = DB::select("SHOW INDEX FROM `{$table}` WHERE Key_name = ?", [$indexName]);
-        if (empty($exists)) {
+        if (Schema::hasTable($table) && ! Schema::hasIndex($table, $indexName)) {
             Schema::table($table, function (Blueprint $t) use ($columns, $indexName) {
                 $t->index($columns, $indexName);
             });
