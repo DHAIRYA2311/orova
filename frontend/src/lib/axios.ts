@@ -62,6 +62,7 @@ axios.interceptors.request.use(
             decrementActiveRequests();
         }
         // Record server / unexpected API errors on storefront telemetry
+        const originalRequest = error?.config;
         const status = error?.response?.status;
         if (
             typeof window !== 'undefined' &&

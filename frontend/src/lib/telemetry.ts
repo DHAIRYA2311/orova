@@ -1,6 +1,11 @@
 const VISITOR_KEY = 'orova_telemetry_vid';
 const SESSION_KEY = 'orova_telemetry_sid';
 const SESSION_START_KEY = 'orova_telemetry_start';
+const BACKEND_BASE = String(import.meta.env.VITE_BACKEND_URL || '').replace(/\/+$/, '');
+
+function telemetryUrl(endpoint: string): string {
+  return `${BACKEND_BASE}${endpoint}`;
+}
 
 let activeEventId: number | null = null;
 let activeEventEnteredAt = 0;
@@ -87,7 +92,7 @@ export async function trackPageView(fullPath: string): Promise<void> {
   activeEventEnteredAt = now;
 
   try {
-    const res = await fetch('/api/public/telemetry/track', {
+    const res = await fetch(telemetryUrl('/api/public/telemetry/track'), {
       method: 'POST',
       headers: getHeaders(),
       keepalive: true,
@@ -131,7 +136,7 @@ export async function trackTelemetryError(
   const { visitorId, sessionKey, sessionStartMs } = getIds();
 
   try {
-    await fetch('/api/public/telemetry/track', {
+    await fetch(telemetryUrl('/api/public/telemetry/track'), {
       method: 'POST',
       headers: getHeaders(),
       keepalive: true,
@@ -174,12 +179,12 @@ export function sendTelemetryHeartbeat(isExit = false): void {
   });
 
   if (isExit && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-    const blob = new Blob([payload], { type: 'application/json' });
-    navigator.sendBeacon('/api/public/telemetry/heartbeat', blob);
+    const blob = new Blob([payload], { type: 'text/plain;charset=UTF-8' });
+    navigator.sendBeacon(telemetryUrl('/api/public/telemetry/heartbeat'), blob);
     return;
   }
 
-  fetch('/api/public/telemetry/heartbeat', {
+  fetch(telemetryUrl('/api/public/telemetry/heartbeat'), {
     method: 'POST',
     headers: getHeaders(),
     keepalive: true,
