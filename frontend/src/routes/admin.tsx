@@ -48,6 +48,7 @@ function AdminLayout() {
   const routerState = useRouterState();
   const pathname = routerState.location.pathname;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [logoLoadFailed, setLogoLoadFailed] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchPaletteOpen, setIsSearchPaletteOpen] = useState(false);
   const { user, isLoading: authLoading, logout } = useAuth();
@@ -85,8 +86,12 @@ function AdminLayout() {
     queryFn: settingsApi.getSettings,
     staleTime: 60000,
   });
-  const { brandName: portalBrandName, supportEmail: portalSupportEmail } = resolveBrandIdentity(brandSettings);
+  const { brandName: portalBrandName, supportEmail: portalSupportEmail, logoUrl: portalLogoUrl } = resolveBrandIdentity(brandSettings);
   const portalSubtitle = brandSettings?.legal_name?.trim() || brandSettings?.support_email?.trim() || portalSupportEmail;
+
+  useEffect(() => {
+    setLogoLoadFailed(false);
+  }, [portalLogoUrl]);
 
   // Global Cmd+K / Ctrl+K shortcut across Admin Portal
   useEffect(() => {
@@ -170,10 +175,21 @@ function AdminLayout() {
       }`}>
         {/* Top Brand Header */}
         <div className="h-20 shrink-0 flex items-center justify-between px-5 border-b border-gray-100">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-black flex items-center justify-center text-white font-bold text-sm shadow-sm">
-              O.
-            </div>
+          <div className="flex items-center gap-3 min-w-0">
+            {!logoLoadFailed && portalLogoUrl ? (
+              <div className="w-9 h-9 rounded-xl bg-white border border-gray-200/80 flex items-center justify-center p-1 shadow-2xs overflow-hidden shrink-0">
+                <img
+                  src={portalLogoUrl}
+                  alt={portalBrandName}
+                  onError={() => setLogoLoadFailed(true)}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            ) : (
+              <div className="w-9 h-9 rounded-xl bg-black flex items-center justify-center text-white font-bold text-sm shadow-sm shrink-0">
+                {(portalBrandName?.[0] || "O").toUpperCase()}.
+              </div>
+            )}
             <div className="leading-tight min-w-0">
               <span className="font-semibold text-sm text-gray-900 block truncate">{portalBrandName} Portal</span>
               <span className="text-[11px] text-gray-400 block truncate">{portalSubtitle}</span>
