@@ -12,6 +12,7 @@ class BatchPackagingItem extends Model
 
     protected $fillable = [
         'production_batch_id',
+        'production_batch_item_id',
         'product_variant_id',
         'pouch_size_grams',
         'quantity_pouches_packed',
@@ -29,6 +30,11 @@ class BatchPackagingItem extends Model
     public function productionBatch(): BelongsTo
     {
         return $this->belongsTo(ProductionBatch::class);
+    }
+
+    public function batchItem(): BelongsTo
+    {
+        return $this->belongsTo(ProductionBatchItem::class, 'production_batch_item_id');
     }
 
     public function productVariant(): BelongsTo

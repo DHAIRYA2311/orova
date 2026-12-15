@@ -213,19 +213,25 @@ class AdminSearchController extends Controller
             ->values();
 
         // 6. Production / Dehydration Batches (Batch Code, Machine, Product, Raw Material)
-        $batches = ProductionBatch::with(['product:id,name,display_name', 'rawMaterial:id,name'])
+        $batches = ProductionBatch::with(['product:id,name,display_name', 'rawMaterial:id,name', 'items.product:id,name,display_name', 'items.rawMaterial:id,name'])
             ->where(function ($query) use ($like) {
                 $query->where('batch_code', 'like', $like)
                     ->orWhere('dehydrator_machine_id', 'like', $like)
                     ->orWhereHas('product', fn ($pq) => $pq->where('name', 'like', $like)->orWhere('display_name', 'like', $like))
-                    ->orWhereHas('rawMaterial', fn ($rq) => $rq->where('name', 'like', $like));
+                    ->orWhereHas('rawMaterial', fn ($rq) => $rq->where('name', 'like', $like))
+                    ->orWhereHas('items.product', fn ($pq) => $pq->where('name', 'like', $like)->orWhere('display_name', 'like', $like))
+                    ->orWhereHas('items.rawMaterial', fn ($rq) => $rq->where('name', 'like', $like));
             })
             ->latest('id')
             ->limit(6)
             ->get()
             ->map(function ($b) {
-                $prod = $b->product ? ($b->product->display_name ?: $b->product->name) : 'Product';
-                $raw = $b->rawMaterial ? $b->rawMaterial->name : 'Raw';
+                $prod = $b->items && $b->items->count() > 1
+                    ? $b->items->map(fn ($it) => $it->product?->display_name ?: $it->product?->name)->filter()->implode(', ')
+                    : ($b->product ? ($b->product->display_name ?: $b->product->name) : 'Product');
+                $raw = $b->items && $b->items->count() > 1
+                    ? $b->items->map(fn ($it) => $it->rawMaterial?->name)->filter()->implode(', ')
+                    : ($b->rawMaterial ? $b->rawMaterial->name : 'Raw');
                 return [
                     'id' => $b->id,
                     'type' => 'batch',

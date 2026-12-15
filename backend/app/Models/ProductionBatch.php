@@ -69,6 +69,11 @@ class ProductionBatch extends Model
         return $this->belongsTo(User::class, 'operator_id');
     }
 
+    public function items(): HasMany
+    {
+        return $this->hasMany(ProductionBatchItem::class)->orderBy('id');
+    }
+
     public function packagingItems(): HasMany
     {
         return $this->hasMany(BatchPackagingItem::class);

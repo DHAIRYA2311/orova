@@ -247,19 +247,43 @@ class AdminReportController extends Controller
     {
         [$startDate, $endDate] = $this->resolveDateRange($request);
 
-        $batches = ProductionBatch::with(['rawMaterial', 'product:id,name'])
+        $batches = ProductionBatch::with(['rawMaterial', 'product:id,name', 'items.rawMaterial', 'items.product:id,name'])
             ->whereBetween('created_at', [$startDate, $endDate])
             ->where('status', 'completed')
             ->get();
 
-        // Group batches by Raw Material
-        $grouped = $batches->groupBy('raw_material_id');
+        // Flatten per-stream items (supports multi-material batches) with legacy single-item fallback
+        $batchLines = $batches->flatMap(function ($batch) {
+            if ($batch->items && $batch->items->isNotEmpty()) {
+                return $batch->items->map(fn ($item) => (object) [
+                    'production_batch_id' => $batch->id,
+                    'raw_material_id' => $item->raw_material_id,
+                    'rawMaterial' => $item->rawMaterial,
+                    'raw_input_weight_kg' => $item->raw_input_weight_kg,
+                    'dehydrated_yield_kg' => $item->dehydrated_yield_kg,
+                    'raw_material_cost' => $item->raw_material_cost,
+                    'other_overheads_cost' => $item->allocated_overheads_cost,
+                ]);
+            }
+            return collect([(object) [
+                'production_batch_id' => $batch->id,
+                'raw_material_id' => $batch->raw_material_id,
+                'rawMaterial' => $batch->rawMaterial,
+                'raw_input_weight_kg' => $batch->raw_input_weight_kg,
+                'dehydrated_yield_kg' => $batch->dehydrated_yield_kg,
+                'raw_material_cost' => $batch->raw_material_cost,
+                'other_overheads_cost' => $batch->other_overheads_cost,
+            ]]);
+        });
+
+        // Group batch lines by Raw Material
+        $grouped = $batchLines->groupBy('raw_material_id');
 
         $analytics = $grouped->map(function ($commodityBatches, $rawMaterialId) {
             $rawMat = $commodityBatches->first()->rawMaterial;
             $rawName = $rawMat ? $rawMat->name : "Commodity #{$rawMaterialId}";
 
-            $batchesCount = $commodityBatches->count();
+            $batchesCount = $commodityBatches->pluck('production_batch_id')->unique()->count();
             $totalRawKg = $commodityBatches->sum('raw_input_weight_kg');
             $totalDriedKg = $commodityBatches->sum('dehydrated_yield_kg');
 

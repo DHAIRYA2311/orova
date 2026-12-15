@@ -45,7 +45,7 @@ class DashboardController extends Controller
             $avgYield = $completedBatches->count() > 0 ? round($completedBatches->avg('yield_percentage'), 2) : 0;
 
             // 4. Recent Production & Purchases Feeds
-            $recentBatches = ProductionBatch::with(['product:id,name', 'rawMaterial:id,name', 'packagingItems.productVariant'])
+            $recentBatches = ProductionBatch::with(['product:id,name', 'rawMaterial:id,name', 'items.product:id,name', 'items.rawMaterial:id,name', 'packagingItems.productVariant'])
                 ->latest()
                 ->take(5)
                 ->get();
