@@ -13,6 +13,7 @@ class ProductionBatchItem extends Model
 
     protected $fillable = [
         'production_batch_id',
+        'batch_code',
         'raw_material_id',
         'product_id',
         'raw_input_weight_kg',

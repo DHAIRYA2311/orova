@@ -28,7 +28,7 @@ export function EditBatchModal({ batch, onClose, onSaved }: EditBatchModalProps)
   const [overheads, setOverheads] = useState('0');
   const [processingNotes, setProcessingNotes] = useState('');
   const [itemQualityMap, setItemQualityMap] = useState<
-    Record<number, { grade: string; notes: string }>
+    Record<number, { batchCode: string; grade: string; notes: string }>
   >({});
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -46,9 +46,10 @@ export function EditBatchModal({ batch, onClose, onSaved }: EditBatchModalProps)
     setProcessingNotes(batch.processing_notes || '');
     setErrorMsg('');
 
-    const qMap: Record<number, { grade: string; notes: string }> = {};
+    const qMap: Record<number, { batchCode: string; grade: string; notes: string }> = {};
     normalizeBatchItems(batch).forEach((item) => {
       qMap[item.id] = {
+        batchCode: item.batch_code || '',
         grade: item.quality_grade || '',
         notes: item.quality_notes || '',
       };
@@ -96,6 +97,7 @@ export function EditBatchModal({ batch, onClose, onSaved }: EditBatchModalProps)
       .filter((it) => it.id > 0)
       .map((it) => ({
         id: it.id,
+        batch_code: itemQualityMap[it.id]?.batchCode?.trim() || null,
         quality_grade: itemQualityMap[it.id]?.grade || null,
         quality_notes: itemQualityMap[it.id]?.notes || null,
       }));
@@ -253,11 +255,11 @@ export function EditBatchModal({ batch, onClose, onSaved }: EditBatchModalProps)
           {/* Quality of Each Product */}
           <div className="space-y-2.5">
             <label className="text-xs font-bold uppercase tracking-wider text-[#541B2B] block">
-              Quality Inspection per Product
+              Stream Batch Codes &amp; Quality Inspection per Product
             </label>
             <div className="space-y-2.5">
               {batchItems.map((item, idx) => {
-                const q = itemQualityMap[item.id] || { grade: '', notes: '' };
+                const q = itemQualityMap[item.id] || { batchCode: item.batch_code || '', grade: '', notes: '' };
                 return (
                   <div
                     key={item.id || idx}
@@ -271,7 +273,19 @@ export function EditBatchModal({ batch, onClose, onSaved }: EditBatchModalProps)
                         From {item.raw_material?.name || 'Raw'} ({item.raw_input_weight_kg.toFixed(2)} kg)
                       </span>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                      <input
+                        type="text"
+                        value={q.batchCode}
+                        onChange={(e) =>
+                          setItemQualityMap((prev) => ({
+                            ...prev,
+                            [item.id]: { ...q, batchCode: e.target.value.toUpperCase() },
+                          }))
+                        }
+                        placeholder="Stream Batch Code"
+                        className="px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-mono font-bold text-[#541B2B] focus:outline-none focus:border-black"
+                      />
                       <CustomSelect
                         value={q.grade}
                         onChange={(e) =>

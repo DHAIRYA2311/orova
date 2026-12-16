@@ -219,6 +219,7 @@ class AdminSearchController extends Controller
                     ->orWhere('dehydrator_machine_id', 'like', $like)
                     ->orWhereHas('product', fn ($pq) => $pq->where('name', 'like', $like)->orWhere('display_name', 'like', $like))
                     ->orWhereHas('rawMaterial', fn ($rq) => $rq->where('name', 'like', $like))
+                    ->orWhereHas('items', fn ($iq) => $iq->where('batch_code', 'like', $like))
                     ->orWhereHas('items.product', fn ($pq) => $pq->where('name', 'like', $like)->orWhere('display_name', 'like', $like))
                     ->orWhereHas('items.rawMaterial', fn ($rq) => $rq->where('name', 'like', $like));
             })

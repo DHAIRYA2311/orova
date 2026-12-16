@@ -318,9 +318,16 @@ export function CompleteBatchModal({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-gray-100">
                     <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#541B2B]">
-                        Stream #{idx + 1} • Dedicated Output (Unmixed)
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#541B2B]">
+                          Stream #{idx + 1} • Dedicated Output (Unmixed)
+                        </span>
+                        {item.batch_code && (
+                          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-[#F5EFE5] border border-[#E6DDD0] text-[#541B2B]">
+                            {item.batch_code}
+                          </span>
+                        )}
+                      </div>
                       <h4 className="text-sm font-bold text-gray-900 mt-0.5">
                         {item.raw_material?.name || 'Raw Material'} ({item.raw_input_weight_kg.toFixed(2)} kg)
                         <span className="mx-2 text-gray-400">→</span>

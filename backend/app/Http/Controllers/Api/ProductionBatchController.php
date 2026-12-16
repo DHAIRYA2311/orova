@@ -63,6 +63,7 @@ class ProductionBatchController extends Controller
                     ->orWhere('dehydrator_machine_id', 'like', $like)
                     ->orWhereHas('product', fn ($pq) => $pq->where('name', 'like', $like))
                     ->orWhereHas('rawMaterial', fn ($rq) => $rq->where('name', 'like', $like))
+                    ->orWhereHas('items', fn ($iq) => $iq->where('batch_code', 'like', $like))
                     ->orWhereHas('items.product', fn ($pq) => $pq->where('name', 'like', $like))
                     ->orWhereHas('items.rawMaterial', fn ($rq) => $rq->where('name', 'like', $like));
             });
@@ -92,6 +93,7 @@ class ProductionBatchController extends Controller
                 'started_at' => 'nullable|date',
                 'processing_notes' => 'nullable|string',
                 'items' => 'required|array|min:1|max:20',
+                'items.*.batch_code' => 'nullable|string|max:100',
                 'items.*.product_id' => 'required|exists:products,id',
                 'items.*.raw_material_id' => 'required|exists:raw_materials,id',
                 'items.*.raw_input_weight_kg' => 'required|numeric|min:0.1',
@@ -115,6 +117,7 @@ class ProductionBatchController extends Controller
                 'quality_notes' => 'nullable|string|max:1000',
             ]);
             $rawItemsInput = [[
+                'batch_code' => $validated['batch_code'] ?? null,
                 'product_id' => $validated['product_id'],
                 'raw_material_id' => $validated['raw_material_id'],
                 'raw_input_weight_kg' => $validated['raw_input_weight_kg'],
@@ -143,31 +146,59 @@ class ProductionBatchController extends Controller
             }
         }
 
+        $productsMap = Product::whereIn('id', collect($rawItemsInput)->pluck('product_id')->unique()->all())->get()->keyBy('id');
         $firstItem = $rawItemsInput[0];
-        $firstProduct = Product::findOrFail($firstItem['product_id']);
+        $firstProduct = $productsMap->get((int) $firstItem['product_id']) ?: Product::findOrFail($firstItem['product_id']);
         $variant = !empty($validated['product_variant_id'])
             ? ProductVariant::where('id', $validated['product_variant_id'])
                 ->where('product_id', $firstProduct->id)
                 ->first()
             : null;
 
-        $batchCode = !empty($validated['batch_code'])
-            ? strtoupper(trim((string) $validated['batch_code']))
-            : DocumentNumberService::generateBatchCode($firstProduct, $variant, $validated['mfd_date'] ?? null);
-
         $totalRawWeight = 0.0;
         $totalRawCost = 0.0;
         $preparedItems = [];
+        $usedStreamCodes = [];
+        $mfdDateStr = $validated['mfd_date'] ?? null;
 
-        foreach ($rawItemsInput as $row) {
+        foreach ($rawItemsInput as $idx => $row) {
             $rm = $rawMaterialsMap->get((int) $row['raw_material_id']);
+            $prod = $productsMap->get((int) $row['product_id']);
             $weightKg = round((float) $row['raw_input_weight_kg'], 2);
             $cost = round($weightKg * (float) $rm->average_cost_per_kg, 2);
+
+            $requestedStreamCode = !empty($row['batch_code']) ? strtoupper(trim((string) $row['batch_code'])) : '';
+            if ($requestedStreamCode !== '') {
+                if (in_array($requestedStreamCode, $usedStreamCodes, true)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Every raw material stream must have a unique batch code. Duplicate code: {$requestedStreamCode}.",
+                    ], 422);
+                }
+                $existsInItems = ProductionBatchItem::where('batch_code', $requestedStreamCode)->exists();
+                if ($existsInItems) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Batch code {$requestedStreamCode} is already assigned to another raw material batch.",
+                    ], 422);
+                }
+                $streamBatchCode = $requestedStreamCode;
+            } else {
+                $streamBatchCode = DocumentNumberService::generateStreamBatchCode(
+                    $prod,
+                    $rm,
+                    $mfdDateStr,
+                    $usedStreamCodes,
+                    null
+                );
+            }
+            $usedStreamCodes[] = $streamBatchCode;
 
             $totalRawWeight += $weightKg;
             $totalRawCost += $cost;
 
             $preparedItems[] = [
+                'batch_code' => $streamBatchCode,
                 'product_id' => (int) $row['product_id'],
                 'raw_material_id' => (int) $row['raw_material_id'],
                 'raw_input_weight_kg' => $weightKg,
@@ -175,6 +206,22 @@ class ProductionBatchController extends Controller
                 'quality_grade' => isset($row['quality_grade']) && trim((string) $row['quality_grade']) !== '' ? trim((string) $row['quality_grade']) : null,
                 'quality_notes' => isset($row['quality_notes']) && trim((string) $row['quality_notes']) !== '' ? trim((string) $row['quality_notes']) : null,
             ];
+        }
+
+        if (count($preparedItems) === 1) {
+            $batchCode = !empty($validated['batch_code'])
+                ? strtoupper(trim((string) $validated['batch_code']))
+                : $preparedItems[0]['batch_code'];
+            if (ProductionBatch::where('batch_code', $batchCode)->exists()) {
+                $batchCode = DocumentNumberService::generateBatchCode($firstProduct, $variant, $mfdDateStr);
+            }
+        } else {
+            $batchCode = !empty($validated['batch_code'])
+                ? strtoupper(trim((string) $validated['batch_code']))
+                : DocumentNumberService::generateRunCode($mfdDateStr);
+            if (ProductionBatch::where('batch_code', $batchCode)->exists()) {
+                $batchCode = DocumentNumberService::generateRunCode($mfdDateStr);
+            }
         }
 
         $startedAt = !empty($validated['started_at']) ? Carbon::parse($validated['started_at']) : now();
@@ -257,9 +304,36 @@ class ProductionBatchController extends Controller
             'processing_notes' => 'nullable|string|max:5000',
             'items' => 'nullable|array',
             'items.*.id' => 'required|integer',
+            'items.*.batch_code' => 'nullable|string|max:100',
             'items.*.quality_grade' => 'nullable|string|max:50',
             'items.*.quality_notes' => 'nullable|string|max:1000',
         ]);
+
+        // Validate stream batch_code uniqueness before opening transaction
+        $seenEditCodes = [];
+        foreach ($validated['items'] ?? [] as $editItem) {
+            if (!array_key_exists('batch_code', $editItem) || trim((string) $editItem['batch_code']) === '') {
+                continue;
+            }
+            $code = strtoupper(trim((string) $editItem['batch_code']));
+            if (in_array($code, $seenEditCodes, true)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Each raw material stream must have a unique batch code. Duplicate: {$code}.",
+                ], 422);
+            }
+            $seenEditCodes[] = $code;
+
+            $conflict = ProductionBatchItem::where('batch_code', $code)
+                ->where('id', '!=', (int) $editItem['id'])
+                ->exists();
+            if ($conflict) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Stream batch code {$code} is already used by another batch item.",
+                ], 422);
+            }
+        }
 
         $startedAt = !empty($validated['started_at'])
             ? Carbon::parse($validated['started_at'])
@@ -309,6 +383,9 @@ class ProductionBatchController extends Controller
             foreach ($items as $item) {
                 $q = $qualityById->get($item->id);
                 if ($q) {
+                    if (array_key_exists('batch_code', $q) && trim((string) $q['batch_code']) !== '') {
+                        $item->batch_code = strtoupper(trim((string) $q['batch_code']));
+                    }
                     $item->quality_grade = isset($q['quality_grade']) && trim((string) $q['quality_grade']) !== ''
                         ? trim((string) $q['quality_grade'])
                         : null;

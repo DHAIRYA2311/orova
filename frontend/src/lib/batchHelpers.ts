@@ -8,6 +8,7 @@ export const QUALITY_GRADE_OPTIONS = [
 
 export interface NormalizedBatchItem {
   id: number;
+  batch_code: string;
   product_id: number;
   raw_material_id: number;
   product: any;
@@ -40,6 +41,7 @@ export function normalizeBatchItems(batch: any): NormalizedBatchItem[] {
 
       return {
         id: Number(item.id),
+        batch_code: item.batch_code || batch.batch_code || '',
         product_id: Number(item.product_id),
         raw_material_id: Number(item.raw_material_id),
         product: item.product || (Number(item.product_id) === Number(batch.product_id) ? batch.product : null),
@@ -63,6 +65,7 @@ export function normalizeBatchItems(batch: any): NormalizedBatchItem[] {
   return [
     {
       id: 0,
+      batch_code: batch.batch_code || '',
       product_id: Number(batch.product_id),
       raw_material_id: Number(batch.raw_material_id),
       product: batch.product,

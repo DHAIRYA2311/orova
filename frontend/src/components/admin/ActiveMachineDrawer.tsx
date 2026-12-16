@@ -208,6 +208,11 @@ export default function ActiveMachineDrawer() {
                               <span className="text-[11px] text-gray-500">
                                 From {it.raw_material?.name || 'Raw Material'}
                               </span>
+                              {it.batch_code && (
+                                <span className="block text-[10px] font-mono font-bold text-[#541B2B] mt-0.5">
+                                  {it.batch_code}
+                                </span>
+                              )}
                             </div>
                             <span className="font-mono font-bold text-gray-900">
                               {it.raw_input_weight_kg.toFixed(2)} kg

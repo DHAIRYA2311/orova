@@ -229,6 +229,11 @@ export function BatchReportDocument({ batch, brand }: BatchReportDocumentProps) 
                 <td className="py-2 px-2.5 font-mono text-[10px] text-[#292929]/70">{idx + 1}</td>
                 <td className="py-2 px-2.5 text-[10px] font-semibold text-[#292929]">
                   {item.raw_material?.name || 'Raw Produce'}
+                  {item.batch_code && (
+                    <span className="block text-[9px] font-mono font-bold text-[#541B2B]">
+                      {item.batch_code}
+                    </span>
+                  )}
                   <span className="block text-[9px] font-normal text-[#292929]/60">
                     Raw Cost: ₹{item.raw_material_cost.toFixed(2)}
                   </span>

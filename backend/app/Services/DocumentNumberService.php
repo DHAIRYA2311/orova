@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\Product;
 use App\Models\ProductionBatch;
 use App\Models\ProductVariant;
+use App\Models\RawMaterial;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\WholesaleInquiry;
@@ -336,6 +337,74 @@ class DocumentNumberService
                 'weight' => $variant?->weight_grams ?? '',
                 'seq' => $seq,
             ],
+            'production_batches',
+            'batch_code'
+        );
+    }
+
+    /**
+     * Generate a unique batch code per raw-material stream using the System Settings batch pattern.
+     */
+    public static function generateStreamBatchCode(
+        ?Product $product = null,
+        ?RawMaterial $rawMaterial = null,
+        ?string $mfdDate = null,
+        array $excludeCodes = [],
+        ?int $sequenceHint = null
+    ): string {
+        $pattern = self::getPattern('batch_id_pattern');
+        $date = $mfdDate ? Carbon::parse($mfdDate) : now();
+
+        $tokenSource = $rawMaterial?->name ?: ($product?->name ?? $product?->product_code ?? 'PRD');
+        $prodToken = self::deriveProductToken($product?->product_code ?: $product?->name ?: $rawMaterial?->name ?: 'PRD');
+        // Distinguish raw material if product token would collide cleanly
+        if ($rawMaterial && !$product) {
+            $prodToken = self::deriveProductToken($rawMaterial->name);
+        }
+
+        $seq = $sequenceHint ?? self::nextSequenceForTable('production_batch_items', 'id');
+
+        for ($attempt = 0; $attempt < 30; $attempt++) {
+            $candidate = self::renderPattern($pattern, [
+                'date' => $date,
+                'prod' => $prodToken,
+                'prod_full' => $product?->name ?? $tokenSource,
+                'var' => '',
+                'weight' => '',
+                'seq' => $seq + $attempt,
+            ]);
+
+            $taken = in_array($candidate, $excludeCodes, true)
+                || (Schema::hasTable('production_batch_items') && Schema::hasColumn('production_batch_items', 'batch_code')
+                    && DB::table('production_batch_items')->where('batch_code', $candidate)->exists())
+                || (Schema::hasTable('production_batches')
+                    && DB::table('production_batches')->where('batch_code', $candidate)->exists());
+
+            if (!$taken) {
+                return $candidate;
+            }
+        }
+
+        return self::renderPattern($pattern, [
+            'date' => $date,
+            'prod' => $prodToken,
+            'prod_full' => $product?->name ?? $tokenSource,
+            'seq' => $seq,
+        ]) . '-' . self::generateAlnum(3);
+    }
+
+    /**
+     * Generate a distinct chamber run ID when multiple raw-material streams share one dehydrator cycle.
+     */
+    public static function generateRunCode(?string $mfdDate = null): string
+    {
+        $brand = self::getBrandCode();
+        $date = $mfdDate ? Carbon::parse($mfdDate) : now();
+        $seq = self::nextSequenceForTable('production_batches', 'id');
+
+        return self::generateUnique(
+            "{$brand}-RUN-{DDMMYYYY}-{RAND3}",
+            ['date' => $date, 'seq' => $seq],
             'production_batches',
             'batch_code'
         );

@@ -50,6 +50,8 @@ interface StartBatchStreamRow {
   raw_material_id: string;
   product_id: string;
   raw_input_weight_kg: string;
+  batch_code: string;
+  batch_code_manual: boolean;
 }
 
 const createEmptyStreamRow = (): StartBatchStreamRow => ({
@@ -57,6 +59,8 @@ const createEmptyStreamRow = (): StartBatchStreamRow => ({
   raw_material_id: '',
   product_id: '',
   raw_input_weight_kg: '',
+  batch_code: '',
+  batch_code_manual: false,
 });
 
 function DehydrationBatchesPage() {
@@ -204,23 +208,47 @@ function DehydrationBatchesPage() {
     [productsData]
   );
 
-  // Preview auto Batch Number from Settings
-  const previewBatchCode = useMemo(() => {
-    const firstStream = startStreams[0];
-    const firstProd = productsList.find((p: any) => String(p.id) === String(firstStream?.product_id));
+  const generatePreviewForStream = (
+    stream: StartBatchStreamRow,
+    index: number,
+    mfd: string
+  ): string => {
+    const prod = productsList.find((p: any) => String(p.id) === String(stream.product_id));
+    const rm = rawMaterials.find((m: any) => String(m.id) === String(stream.raw_material_id));
     const pattern = brandConfig.batch_id_pattern || ID_DEFAULTS.batch_id_pattern;
     const brand = brandConfig.id_brand_code || ID_DEFAULTS.id_brand_code;
+    const tokenSrc = prod?.product_code || prod?.name || rm?.name || 'RM';
+    const seqNum = batches.length + index + 1;
+    const rand3 = String(((batches.length + index + 2) % 998) + 1).padStart(3, '0');
     return renderIdPattern(pattern, {
       brand,
-      date: startMfdDate || new Date(),
-      prod: deriveProductTokenFrontend(firstProd?.product_code || firstProd?.name || 'BT'),
-      prodFull: firstProd?.name || 'BEETROOT',
+      date: mfd || new Date(),
+      prod: deriveProductTokenFrontend(tokenSrc),
+      prodFull: prod?.name || rm?.name || 'PRODUCT',
       variant: '',
       weight: '',
-      rand3: '002',
-      seq: 2,
+      rand3,
+      seq: seqNum,
     });
-  }, [brandConfig, startStreams, productsList, startMfdDate]);
+  };
+
+  // Preview auto Run / Batch Number from Settings
+  const previewBatchCode = useMemo(() => {
+    const brand = brandConfig.id_brand_code || ID_DEFAULTS.id_brand_code;
+    if (startStreams.length > 1) {
+      return renderIdPattern('{BRAND}-RUN-{DDMMYYYY}-{RAND3}', {
+        brand,
+        date: startMfdDate || new Date(),
+        rand3: String(((batches.length + 2) % 998) + 1).padStart(3, '0'),
+        seq: batches.length + 1,
+      });
+    }
+    const firstStream = startStreams[0];
+    if (firstStream?.batch_code?.trim()) {
+      return firstStream.batch_code.trim().toUpperCase();
+    }
+    return firstStream ? generatePreviewForStream(firstStream, 0, startMfdDate) : '';
+  }, [brandConfig, startStreams, productsList, rawMaterials, startMfdDate, batches.length]);
 
   // Start Modal Totals & Raw Stock Aggregation
   const startStreamSummary = useMemo(() => {
@@ -329,6 +357,7 @@ function DehydrationBatchesPage() {
         const machineMatch = b.dehydrator_machine_id?.toLowerCase().includes(query);
         const streamMatch = items.some(
           (it) =>
+            it.batch_code?.toLowerCase().includes(query) ||
             it.product?.name?.toLowerCase().includes(query) ||
             it.raw_material?.name?.toLowerCase().includes(query)
         );
@@ -355,14 +384,27 @@ function DehydrationBatchesPage() {
       return;
     }
 
+    const resolvedCodes = startStreams.map((s, idx) =>
+      (s.batch_code.trim() || generatePreviewForStream(s, idx, startMfdDate)).toUpperCase()
+    );
+    const seenCodes = new Set<string>();
+    for (const code of resolvedCodes) {
+      if (seenCodes.has(code)) {
+        setStartError(`Every raw material stream must have a unique batch code. Duplicate: ${code}.`);
+        return;
+      }
+      seenCodes.add(code);
+    }
+
     startMutation.mutate({
-      batch_code: customBatchCode.trim() || undefined,
+      batch_code: startStreams.length > 1 ? customBatchCode.trim() || undefined : undefined,
       mfd_date: startMfdDate || undefined,
       started_at: localInputToIsoString(startDateTime) || undefined,
       other_overheads_cost: parseFloat(overheads || '0'),
       dehydrator_machine_id: 'DEHYDRATOR-01',
       processing_notes: notes,
-      items: startStreams.map((s) => ({
+      items: startStreams.map((s, idx) => ({
+        batch_code: resolvedCodes[idx],
         raw_material_id: parseInt(s.raw_material_id, 10),
         product_id: parseInt(s.product_id, 10),
         raw_input_weight_kg: parseFloat(s.raw_input_weight_kg),
@@ -661,7 +703,19 @@ function DehydrationBatchesPage() {
                       <span className="font-mono font-bold text-gray-900 group-hover:text-[#EA580C] transition-colors block">
                         {b.batch_code}
                       </span>
-                      <span className="text-[10px] text-gray-400 block font-normal">
+                      {items.length > 1 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {items.map((it, idx) => (
+                            <span
+                              key={it.id || idx}
+                              className="inline-block px-1.5 py-0.5 rounded bg-[#F5EFE5] text-[#541B2B] font-mono text-[9px] font-bold"
+                            >
+                              {it.batch_code}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <span className="text-[10px] text-gray-400 block font-normal mt-0.5">
                         {formatDateTimeDisplay(b.started_at || b.created_at)}
                       </span>
                     </td>
@@ -941,6 +995,8 @@ function DehydrationBatchesPage() {
                   const rowCost = rm
                     ? ((parseFloat(stream.raw_input_weight_kg) || 0) * (parseFloat(rm.average_cost_per_kg) || 0)).toFixed(2)
                     : '0.00';
+                  const computedCode = generatePreviewForStream(stream, index, startMfdDate);
+                  const displayStreamCode = stream.batch_code || computedCode;
 
                   return (
                     <div
@@ -948,9 +1004,14 @@ function DehydrationBatchesPage() {
                       className="p-4 rounded-2xl border border-gray-200 bg-stone-50/60 space-y-3"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-bold text-gray-700">
-                          Stream #{index + 1} (Unmixed Output)
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-bold text-gray-700">
+                            Stream #{index + 1} (Unmixed Output)
+                          </span>
+                          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-[#F5EFE5] text-[#541B2B]">
+                            {displayStreamCode}
+                          </span>
+                        </div>
                         {startStreams.length > 1 && (
                           <button
                             type="button"
@@ -973,7 +1034,14 @@ function DehydrationBatchesPage() {
                             onChange={(e) => {
                               const val = e.target.value;
                               setStartStreams((prev) =>
-                                prev.map((r) => (r.key === stream.key ? { ...r, raw_material_id: val } : r))
+                                prev.map((r, rIdx) => {
+                                  if (r.key !== stream.key) return r;
+                                  const nextRow = { ...r, raw_material_id: val };
+                                  if (!r.batch_code_manual) {
+                                    nextRow.batch_code = generatePreviewForStream(nextRow, rIdx, startMfdDate);
+                                  }
+                                  return nextRow;
+                                })
                               );
                             }}
                             isLoading={isLoadingRawMaterials}
@@ -999,7 +1067,14 @@ function DehydrationBatchesPage() {
                             onChange={(e) => {
                               const val = e.target.value;
                               setStartStreams((prev) =>
-                                prev.map((r) => (r.key === stream.key ? { ...r, product_id: val } : r))
+                                prev.map((r, rIdx) => {
+                                  if (r.key !== stream.key) return r;
+                                  const nextRow = { ...r, product_id: val };
+                                  if (!r.batch_code_manual) {
+                                    nextRow.batch_code = generatePreviewForStream(nextRow, rIdx, startMfdDate);
+                                  }
+                                  return nextRow;
+                                })
                               );
                             }}
                             isLoading={isLoadingProducts}
@@ -1017,7 +1092,32 @@ function DehydrationBatchesPage() {
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+                        <div>
+                          <label className="text-[11px] font-semibold text-gray-700 block mb-1">
+                            Batch Code for this Material <span className="text-red-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={stream.batch_code}
+                            onChange={(e) => {
+                              const val = e.target.value.toUpperCase();
+                              setStartStreams((prev) =>
+                                prev.map((r) =>
+                                  r.key === stream.key
+                                    ? { ...r, batch_code: val, batch_code_manual: val.trim() !== '' }
+                                    : r
+                                )
+                              );
+                            }}
+                            placeholder={computedCode}
+                            className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-mono font-bold text-[#541B2B] focus:outline-none focus:border-black"
+                          />
+                          <span className="text-[10px] text-gray-400 mt-1 block">
+                            Unique batch ID for this raw material (leave blank for auto).
+                          </span>
+                        </div>
+
                         <div>
                           <label className="text-[11px] font-semibold text-gray-700 block mb-1">
                             Fresh Input Weight (kg) <span className="text-red-500">*</span>
@@ -1042,15 +1142,12 @@ function DehydrationBatchesPage() {
                               kg
                             </span>
                           </div>
-                        </div>
-
-                        <div className="text-[11px] text-gray-500 pt-4">
                           {rm && (
-                            <>
-                              <span>Avail: <strong className="text-emerald-700 font-mono">{rm.current_stock_kg} kg</strong></span>
-                              <span className="mx-2">•</span>
-                              <span>Est Cost: <strong className="text-gray-900 font-mono">₹{rowCost}</strong></span>
-                            </>
+                            <span className="text-[10px] text-gray-500 mt-1 block">
+                              Avail: <strong className="text-emerald-700 font-mono">{rm.current_stock_kg} kg</strong>
+                              <span className="mx-1.5">•</span>
+                              Cost: <strong className="text-gray-900 font-mono">₹{rowCost}</strong>
+                            </span>
                           )}
                         </div>
                       </div>
@@ -1067,24 +1164,26 @@ function DehydrationBatchesPage() {
                   Total Raw Cost: <strong className="font-mono text-gray-900">₹{startStreamSummary.totalRawCost.toFixed(2)}</strong>
                 </span>
                 <span className="font-mono font-bold text-[#541B2B]">
-                  Batch No: {customBatchCode.trim() || previewBatchCode}
+                  {startStreams.length > 1 ? 'Chamber Run ID' : 'Batch No'}: {customBatchCode.trim() || previewBatchCode}
                 </span>
               </div>
 
-              {/* Batch Number, Dates & Overheads */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-xs font-semibold text-gray-700 block mb-1">
-                    Batch Number <span className="text-gray-400 font-normal">(Blank = Auto)</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={customBatchCode}
-                    onChange={(e) => setCustomBatchCode(e.target.value.toUpperCase())}
-                    placeholder={previewBatchCode}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs font-mono focus:outline-none focus:border-black"
-                  />
-                </div>
+              {/* Chamber Run Code (Multi-Material Only), Dates & Overheads */}
+              <div className={`grid grid-cols-1 ${startStreams.length > 1 ? 'sm:grid-cols-2' : ''} gap-3`}>
+                {startStreams.length > 1 && (
+                  <div>
+                    <label className="text-xs font-semibold text-gray-700 block mb-1">
+                      Chamber Run Code <span className="text-gray-400 font-normal">(Blank = Auto)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={customBatchCode}
+                      onChange={(e) => setCustomBatchCode(e.target.value.toUpperCase())}
+                      placeholder={previewBatchCode}
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs font-mono focus:outline-none focus:border-black"
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="text-xs font-semibold text-gray-700 block mb-1">
                     Started Date &amp; Time
@@ -1247,10 +1346,17 @@ function DehydrationBatchesPage() {
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-gray-200/70">
                       <div>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#541B2B]">
-                          Stream #{idx + 1} (Unmixed Output)
-                        </span>
-                        <h4 className="text-sm font-bold text-gray-900">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#541B2B]">
+                            Stream #{idx + 1} (Unmixed Output)
+                          </span>
+                          {item.batch_code && (
+                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-[#F5EFE5] border border-[#E6DDD0] text-[#541B2B]">
+                              {item.batch_code}
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="text-sm font-bold text-gray-900 mt-0.5">
                           {item.raw_material?.name || 'Raw Material'} → <span className="text-[#EA580C]">{item.product?.name || 'Product'}</span>
                         </h4>
                       </div>
