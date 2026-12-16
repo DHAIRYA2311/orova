@@ -25,8 +25,8 @@ class ProductionBatchController extends Controller
         'operator:id,name',
         'items.product.variants',
         'items.rawMaterial',
-        'items.packagingItems.productVariant.product:id,name,sku,product_code',
-        'packagingItems.productVariant.product:id,name,sku,product_code',
+        'items.packagingItems.productVariant.product:id,name,product_code',
+        'packagingItems.productVariant.product:id,name,product_code',
     ];
 
     /**
@@ -448,7 +448,11 @@ class ProductionBatchController extends Controller
         // Ensure legacy single-item batches have a backing ProductionBatchItem row
         $batchItems = $batch->items;
         if ($batchItems->isEmpty()) {
+            $legacyCode = !ProductionBatchItem::where('batch_code', $batch->batch_code)->exists()
+                ? $batch->batch_code
+                : DocumentNumberService::generateStreamBatchCode($batch->product, $batch->rawMaterial);
             $createdLegacyItem = $batch->items()->create([
+                'batch_code' => $legacyCode,
                 'raw_material_id' => $batch->raw_material_id,
                 'product_id' => $batch->product_id,
                 'raw_input_weight_kg' => $batch->raw_input_weight_kg,
@@ -541,7 +545,8 @@ class ProductionBatchController extends Controller
         $lastIndex = $batchItems->count() - 1;
 
         foreach ($batchItems->values() as $idx => $batchItem) {
-            $itemInput = $inputItemsById->get($batchItem->id);
+            $itemInput = $inputItemsById->get($batchItem->id)
+                ?? ($batchItems->count() === 1 ? $inputItemsById->get(0) : null);
             if (!$itemInput) {
                 $prodName = $batchItem->product?->name ?? "Product #{$batchItem->product_id}";
                 return response()->json([
