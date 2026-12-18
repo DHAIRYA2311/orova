@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Image,
   Modal,
   Pressable,
@@ -21,8 +20,9 @@ import { RawMaterialsScreen } from './src/screens/RawMaterialsScreen';
 import { OrdersScreen } from './src/screens/OrdersScreen';
 import { ProductsScreen } from './src/screens/ProductsScreen';
 import { Badge, Btn, Field } from './src/components/Ui';
+import { AnimatedSplash } from './src/components/AnimatedSplash';
 import { COLORS, resolveBrandIdentity } from './src/theme';
-import { api } from './src/lib/api';
+import { api, CachedBrandData, loadCachedBrand, saveCachedBrand } from './src/lib/api';
 
 type TabKey = 'batches' | 'inventory' | 'raw' | 'orders' | 'products';
 
@@ -71,7 +71,9 @@ function AdminPortalShell() {
     queryKey: ['admin-settings', apiUrl],
     queryFn: async () => {
       const res = await api.get('/api/admin/settings');
-      return res.data?.data ?? res.data ?? {};
+      const data = res.data?.data ?? res.data ?? {};
+      await saveCachedBrand(data);
+      return data;
     },
     staleTime: 120_000,
   });
@@ -265,18 +267,56 @@ function AdminPortalShell() {
 }
 
 function RootRouter() {
-  const { isLoading, token, user } = useAuth();
+  const { isLoading, token, user, apiUrl } = useAuth();
+  const [splashDone, setSplashDone] = useState(false);
+  const [brandCache, setBrandCache] = useState<CachedBrandData | null>(null);
+  const [brandFetched, setBrandFetched] = useState(false);
 
-  if (isLoading) {
-    return (
-      <SafeAreaView style={styles.splashContainer}>
-        <ActivityIndicator size="large" color={COLORS.burgundy} />
-        <Text style={styles.splashText}>Restoring OROVA Admin Session...</Text>
-      </SafeAreaView>
-    );
-  }
+  useEffect(() => {
+    let active = true;
 
-  return token && user ? <AdminPortalShell /> : <LoginScreen />;
+    loadCachedBrand().then((cached) => {
+      if (active && cached) setBrandCache(cached);
+    });
+
+    if (!isLoading) {
+      api
+        .get('/api/public/settings', { timeout: 6000 })
+        .then((res) => {
+          const payload = res.data?.data ?? res.data ?? {};
+          if (active && payload && typeof payload === 'object') {
+            setBrandCache(payload);
+            saveCachedBrand(payload);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setBrandFetched(true);
+        });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [isLoading, apiUrl]);
+
+  const splashBrand = resolveBrandIdentity(brandCache || undefined, apiUrl);
+
+  return (
+    <View style={styles.rootWrap}>
+      {!isLoading ? (token && user ? <AdminPortalShell /> : <LoginScreen />) : null}
+
+      {!splashDone ? (
+        <AnimatedSplash
+          logoUrl={splashBrand.logoUrl}
+          brandName={splashBrand.brandName}
+          tagline={brandCache?.brand_tagline}
+          readyToExit={!isLoading && (brandFetched || Boolean(splashBrand.logoUrl))}
+          onFinish={() => setSplashDone(true)}
+        />
+      ) : null}
+    </View>
+  );
 }
 
 export default function App() {
@@ -292,6 +332,10 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  rootWrap: {
+    flex: 1,
+    backgroundColor: COLORS.burgundy,
+  },
   container: {
     flex: 1,
     backgroundColor: COLORS.bg,

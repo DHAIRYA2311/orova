@@ -8,6 +8,13 @@ export const DEFAULT_API_URL = (
 const TOKEN_STORE_KEY = 'orova_admin_token';
 const USER_STORE_KEY = 'orova_admin_user';
 const API_URL_STORE_KEY = 'orova_admin_api_url';
+const BRAND_STORE_KEY = 'orova_admin_brand_cache';
+
+export interface CachedBrandData {
+  brand_name?: string;
+  brand_tagline?: string;
+  logo_url?: string;
+}
 
 let currentApiUrl = DEFAULT_API_URL;
 let currentToken: string | null = null;
@@ -91,4 +98,29 @@ export async function updateServerUrl(nextUrl: string): Promise<string> {
   currentApiUrl = normalized;
   await SecureStore.setItemAsync(API_URL_STORE_KEY, normalized);
   return normalized;
+}
+
+export async function loadCachedBrand(): Promise<CachedBrandData | null> {
+  try {
+    const raw = await SecureStore.getItemAsync(BRAND_STORE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedBrand(data: CachedBrandData | null | undefined): Promise<void> {
+  if (!data || typeof data !== 'object') return;
+  try {
+    const payload: CachedBrandData = {
+      brand_name: typeof data.brand_name === 'string' ? data.brand_name : undefined,
+      brand_tagline: typeof data.brand_tagline === 'string' ? data.brand_tagline : undefined,
+      logo_url: typeof data.logo_url === 'string' ? data.logo_url : undefined,
+    };
+    await SecureStore.setItemAsync(BRAND_STORE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or serialization errors
+  }
 }

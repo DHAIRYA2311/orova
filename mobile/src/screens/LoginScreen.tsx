@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
-import { api } from '../lib/api';
+import { api, saveCachedBrand } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import { COLORS, extractApiError, resolveBrandIdentity } from '../theme';
 import { Badge, Btn, Field } from '../components/Ui';
@@ -37,7 +37,9 @@ export function LoginScreen() {
     queryKey: ['mobile-public-settings', apiUrl],
     queryFn: async () => {
       const res = await api.get('/api/public/settings');
-      return res.data;
+      const payload = res.data?.data ?? res.data ?? {};
+      await saveCachedBrand(payload);
+      return payload;
     },
     retry: 1,
   });
