@@ -1,0 +1,51 @@
+{
+  "expo": {
+    "name": "OROVA Admin",
+    "slug": "orova-admin",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "OROVA Admin uses the camera to capture product photos and scan pouch barcodes or batch/order QR codes.",
+        "NSPhotoLibraryUsageDescription": "OROVA Admin accesses your photo library to upload product photos."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#541B2B",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE",
+        "READ_MEDIA_IMAGES"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-sharing",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow OROVA Admin to scan pouch SKU barcodes and batch/order QR codes."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow OROVA Admin to upload product images from your gallery.",
+          "cameraPermission": "Allow OROVA Admin to capture product photos."
+        }
+      ]
+    ]
+  }
+}

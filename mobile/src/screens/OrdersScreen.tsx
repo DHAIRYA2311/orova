@@ -1,0 +1,812 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Linking,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, getApiBaseUrl } from '../lib/api';
+import {
+  Badge,
+  BarcodeScannerModal,
+  Btn,
+  Card,
+  EmptyState,
+  Field,
+  MetricBox,
+  SelectPickerField,
+} from '../components/Ui';
+import {
+  buildOrderInvoiceHtml,
+  buildPackingSlipHtml,
+  printOrSharePdf,
+} from '../lib/pdfTemplates';
+import { COLORS, extractApiError, formatCurrency, formatDateTime } from '../theme';
+
+function getOrderStatusTone(status: string): 'emerald' | 'amber' | 'orange' | 'indigo' | 'rose' | 'neutral' {
+  switch (status) {
+    case 'delivered':
+      return 'emerald';
+    case 'pending_verification':
+      return 'amber';
+    case 'confirmed':
+      return 'indigo';
+    case 'packed':
+    case 'shipped':
+      return 'orange';
+    case 'cancelled':
+      return 'rose';
+    default:
+      return 'neutral';
+  }
+}
+
+export function OrdersScreen() {
+  const queryClient = useQueryClient();
+  const apiBase = getApiBaseUrl();
+
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('all');
+  const [search, setSearch] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+
+  // Order Detail Modal
+  const [activeOrder, setActiveOrder] = useState<any | null>(null);
+  const [utrRef, setUtrRef] = useState('');
+  const [courierPartner, setCourierPartner] = useState('Delhivery');
+  const [trackingNo, setTrackingNo] = useState('');
+  const [pdfBusy, setPdfBusy] = useState(false);
+
+  // Create Manual / Flipkart Order Modal
+  const [createOpen, setCreateOpen] = useState(false);
+  const [orderSource, setOrderSource] = useState<'b2b_manual' | 'flipkart'>('b2b_manual');
+  const [extOrderId, setExtOrderId] = useState('');
+  const [custName, setCustName] = useState('');
+  const [custPhone, setCustPhone] = useState('');
+  const [shipAddr, setShipAddr] = useState('');
+  const [shipCity, setShipCity] = useState('');
+  const [shipState, setShipState] = useState('');
+  const [shipPin, setShipPin] = useState('');
+  const [selectedVariantId, setSelectedVariantId] = useState('');
+  const [itemQty, setItemQty] = useState('1');
+  const [itemUnitPrice, setItemUnitPrice] = useState('');
+  const [shippingFee, setShippingFee] = useState('0');
+  const [autoConfirm, setAutoConfirm] = useState(true);
+
+  const { data: ordersData, isLoading, refetch, isRefetching } = useQuery({
+    queryKey: ['mobile-orders', statusFilter, sourceFilter, search],
+    queryFn: async () => {
+      const res = await api.get('/api/admin/orders', {
+        params: {
+          status: statusFilter,
+          source: sourceFilter === 'all' ? '' : sourceFilter,
+          search: search.trim(),
+          per_page: 50,
+        },
+      });
+      return res.data;
+    },
+  });
+
+  const { data: settingsData } = useQuery({
+    queryKey: ['mobile-admin-settings'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/api/admin/settings');
+        return res.data?.settings || {};
+      } catch {
+        const pub = await api.get('/api/public/settings');
+        return pub.data || {};
+      }
+    },
+    staleTime: 60000,
+  });
+
+  const { data: productsData } = useQuery({
+    queryKey: ['mobile-products'],
+    queryFn: async () => {
+      const res = await api.get('/api/admin/products?per_page=100');
+      return res.data;
+    },
+  });
+
+  const orders: any[] = ordersData?.orders?.data || [];
+  const metrics = ordersData?.metrics || {};
+  const variantOptions = useMemo(() => {
+    const prods = productsData?.data || productsData?.products?.data || productsData?.products || [];
+    const list: Array<{ value: string; label: string; subtitle: string; price: number }> = [];
+    prods.forEach((p: any) => {
+      (p.variants || []).forEach((v: any) => {
+        list.push({
+          value: String(v.id),
+          label: `${p.name} — ${v.name}`,
+          subtitle: `${v.sku} • ${formatCurrency(v.selling_price)} • Stock: ${v.stock_quantity}`,
+          price: Number(v.selling_price || 0),
+        });
+      });
+    });
+    return list;
+  }, [productsData]);
+
+  const verifyPaymentMutation = useMutation({
+    mutationFn: async ({ id, paymentRef }: { id: number; paymentRef: string }) => {
+      const res = await api.post(`/api/admin/orders/${id}/verify-call-payment`, {
+        call_verified: true,
+        payment_verified: true,
+        payment_reference_id: paymentRef || undefined,
+      });
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      if (res?.order) setActiveOrder(res.order);
+      Alert.alert('Confirmed', res?.message || 'Order verified & confirmed!');
+    },
+    onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Verification failed.')),
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: async ({ id, status, courier, tracking }: any) => {
+      const res = await api.patch(`/api/admin/orders/${id}/status`, {
+        status,
+        courier_partner: courier || undefined,
+        tracking_number: tracking || undefined,
+      });
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      if (res?.order) setActiveOrder(res.order);
+      Alert.alert('Updated', res?.message || 'Order status updated.');
+    },
+    onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Could not update status.')),
+  });
+
+  const createOrderMutation = useMutation({
+    mutationFn: async (payload: any) => {
+      const res = await api.post('/api/admin/orders', payload);
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      setCreateOpen(false);
+      Alert.alert('Order Created', res?.message || 'Order added cleanly.');
+    },
+    onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Failed to create order.')),
+  });
+
+  const openOrder = async (order: any) => {
+    setActiveOrder(order);
+    setUtrRef(order.payment_reference_id || '');
+    setCourierPartner(order.courier_partner || 'Delhivery');
+    setTrackingNo(order.tracking_number || '');
+    try {
+      const res = await api.get(`/api/admin/orders/${order.id}`);
+      if (res.data?.order) setActiveOrder(res.data.order);
+    } catch {}
+  };
+
+  const handlePrintPdf = async (kind: 'invoice' | 'slip', mode: 'print' | 'share') => {
+    if (!activeOrder) return;
+    setPdfBusy(true);
+    try {
+      const html =
+        kind === 'invoice'
+          ? buildOrderInvoiceHtml(activeOrder, settingsData, apiBase)
+          : buildPackingSlipHtml(activeOrder, settingsData);
+      await printOrSharePdf(html, mode, `${activeOrder.order_number}-${kind}.pdf`);
+    } catch (err: any) {
+      Alert.alert('PDF Error', extractApiError(err, 'Failed to render PDF.'));
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const handleQrScanned = (raw: string) => {
+    setScannerOpen(false);
+    const parts = raw.split('|').map((s) => s.trim());
+    const ord = parts.find((p) => p.startsWith('ORD') || p.includes('-ORD-')) || raw.trim();
+    setSearch(ord);
+    const matched = orders.find((o) => o.order_number === ord || o.external_order_id === ord);
+    if (matched) openOrder(matched);
+  };
+
+  const handleCreateOrder = () => {
+    if (!selectedVariantId || !(Number(itemQty) > 0)) {
+      Alert.alert('Required', 'Choose a product variant and quantity.');
+      return;
+    }
+    if (orderSource === 'flipkart' && !extOrderId.trim()) {
+      Alert.alert('Required', 'Enter the Flipkart Order ID.');
+      return;
+    }
+    if (orderSource !== 'flipkart' && (!custName.trim() || !custPhone.trim() || !shipAddr.trim())) {
+      Alert.alert('Required', 'Customer name, phone, and address are required.');
+      return;
+    }
+
+    createOrderMutation.mutate({
+      source: orderSource,
+      external_order_id: extOrderId.trim() || undefined,
+      customer_name: custName.trim() || undefined,
+      customer_phone: custPhone.trim() || undefined,
+      shipping_address: shipAddr.trim() || undefined,
+      shipping_city: shipCity.trim() || undefined,
+      shipping_state: shipState.trim() || undefined,
+      shipping_pincode: shipPin.trim() || undefined,
+      shipping_charge: Number(shippingFee || 0),
+      auto_confirm: autoConfirm,
+      items: [
+        {
+          product_variant_id: Number(selectedVariantId),
+          quantity: Number(itemQty),
+          unit_price: itemUnitPrice ? Number(itemUnitPrice) : undefined,
+        },
+      ],
+    });
+  };
+
+  return (
+    <View style={{ flex: 1 }}>
+      {/* Metrics Strip */}
+      <View style={styles.metricsRow}>
+        <MetricBox label="Pending" value={metrics.pending_verification || 0} accent={COLORS.amber} />
+        <MetricBox label="To Pack" value={(metrics.confirmed || 0) + (metrics.packed || 0)} accent={COLORS.orange} />
+        <MetricBox label="Today Sales" value={formatCurrency(metrics.today_sales_value)} accent={COLORS.burgundy} />
+      </View>
+
+      {/* Toolbar */}
+      <View style={styles.toolbar}>
+        <View style={styles.searchWrap}>
+          <Ionicons name="search" size={16} color={COLORS.subtle} />
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Order #, Phone, AWB..."
+            placeholderTextColor={COLORS.subtle}
+            style={styles.searchInput}
+          />
+          {search ? (
+            <Pressable onPress={() => setSearch('')}>
+              <Ionicons name="close-circle" size={16} color={COLORS.subtle} />
+            </Pressable>
+          ) : null}
+        </View>
+        <Btn title="" icon="qr-code-outline" variant="outline" compact onPress={() => setScannerOpen(true)} />
+        <Btn
+          title="Add"
+          icon="add"
+          compact
+          onPress={() => {
+            setOrderSource('b2b_manual');
+            setExtOrderId('');
+            setCustName('');
+            setCustPhone('');
+            setShipAddr('');
+            setShipCity('');
+            setShipState('');
+            setShipPin('');
+            setSelectedVariantId(variantOptions[0]?.value || '');
+            setItemQty('1');
+            setItemUnitPrice(variantOptions[0] ? String(variantOptions[0].price) : '');
+            setCreateOpen(true);
+          }}
+        />
+      </View>
+
+      {/* Status + Channel Filters */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pillRow} contentContainerStyle={{ gap: 6, paddingHorizontal: 14 }}>
+        {[
+          { id: 'all', label: 'All' },
+          { id: 'pending_verification', label: 'Pending' },
+          { id: 'confirmed', label: 'Confirmed' },
+          { id: 'packed', label: 'Packed' },
+          { id: 'shipped', label: 'Shipped' },
+          { id: 'delivered', label: 'Delivered' },
+        ].map((st) => {
+          const active = statusFilter === st.id;
+          return (
+            <Pressable
+              key={st.id}
+              onPress={() => setStatusFilter(st.id)}
+              style={[styles.pill, active && styles.pillActive]}
+            >
+              <Text style={[styles.pillText, active && { color: '#fff' }]}>{st.label}</Text>
+            </Pressable>
+          );
+        })}
+        {[
+          { id: 'flipkart', label: 'Flipkart Only' },
+          { id: 'web_store', label: 'Direct Web' },
+        ].map((src) => {
+          const active = sourceFilter === src.id;
+          return (
+            <Pressable
+              key={src.id}
+              onPress={() => setSourceFilter(active ? 'all' : src.id)}
+              style={[styles.pill, active && { backgroundColor: COLORS.indigo, borderColor: COLORS.indigo }]}
+            >
+              <Text style={[styles.pillText, active && { color: '#fff' }]}>{src.label}</Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {/* Orders List */}
+      <FlatList
+        data={orders}
+        keyExtractor={(item) => String(item.id)}
+        contentContainerStyle={{ padding: 14, paddingBottom: 32 }}
+        refreshControl={
+          <RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); }} tintColor={COLORS.burgundy} />
+        }
+        renderItem={({ item: o }) => (
+          <Card onPress={() => openOrder(o)}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={styles.ordCode}>{o.order_number}</Text>
+                {o.source === 'flipkart' ? <Badge label="FLIPKART" tone="indigo" /> : null}
+              </View>
+              <Badge label={String(o.status || '').replace(/_/g, ' ').toUpperCase()} tone={getOrderStatusTone(o.status)} />
+            </View>
+
+            <Text style={styles.custName}>{o.customer_name || 'Buyer'}</Text>
+            <Text style={styles.ordSub}>
+              {o.customer_phone || 'No Phone'} • {[o.shipping_city, o.shipping_pincode].filter(Boolean).join(' - ')}
+            </Text>
+
+            <View style={styles.ordBottom}>
+              <Text style={styles.ordAmount}>{formatCurrency(o.total_amount)}</Text>
+              <Text style={{ fontSize: 11, color: COLORS.muted }}>
+                {(o.items || []).length} items • {formatDateTime(o.created_at)}
+              </Text>
+            </View>
+          </Card>
+        )}
+        ListEmptyComponent={
+          isLoading ? (
+            <ActivityIndicator size="large" color={COLORS.burgundy} style={{ marginTop: 40 }} />
+          ) : (
+            <EmptyState icon="receipt-outline" title="No orders found" subtitle="Orders matching your filters will appear here." />
+          )
+        }
+      />
+
+      {/* Order Detail Modal */}
+      <Modal visible={Boolean(activeOrder)} animationType="slide" onRequestClose={() => setActiveOrder(null)}>
+        <View style={styles.modalScreen}>
+          <View style={styles.modalHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.modalTitle}>{activeOrder?.order_number}</Text>
+              <Text style={{ fontSize: 11, color: COLORS.muted }}>
+                {activeOrder?.source?.toUpperCase()} • {formatDateTime(activeOrder?.created_at)}
+              </Text>
+            </View>
+            <Pressable onPress={() => setActiveOrder(null)}>
+              <Ionicons name="close" size={24} color={COLORS.charcoal} />
+            </Pressable>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+            {activeOrder ? (
+              <>
+                <Card>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <Badge
+                      label={String(activeOrder.status || '').replace(/_/g, ' ').toUpperCase()}
+                      tone={getOrderStatusTone(activeOrder.status)}
+                    />
+                    <Text style={{ fontSize: 16, fontWeight: '800', color: COLORS.burgundy }}>
+                      {formatCurrency(activeOrder.total_amount)}
+                    </Text>
+                  </View>
+
+                  <Text style={{ fontWeight: '800', fontSize: 15, color: COLORS.charcoal }}>
+                    {activeOrder.customer_name}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: COLORS.muted, marginTop: 3 }}>
+                    {activeOrder.shipping_address}
+                    {'\n'}
+                    {[activeOrder.shipping_city, activeOrder.shipping_state, activeOrder.shipping_pincode]
+                      .filter(Boolean)
+                      .join(', ')}
+                  </Text>
+
+                  {activeOrder.customer_phone ? (
+                    <Btn
+                      title={`Call ${activeOrder.customer_phone}`}
+                      icon="call-outline"
+                      variant="outline"
+                      compact
+                      onPress={() => Linking.openURL(`tel:${activeOrder.customer_phone}`)}
+                      style={{ marginTop: 10 }}
+                    />
+                  ) : null}
+                </Card>
+
+                {/* Line Items */}
+                <Card>
+                  <Text style={styles.sectionLbl}>Order Items</Text>
+                  {(activeOrder.items || []).map((it: any) => (
+                    <View key={it.id} style={styles.lineItem}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontWeight: '700', fontSize: 13, color: COLORS.charcoal }}>
+                          {it.product_name}
+                        </Text>
+                        <Text style={{ fontSize: 11, color: COLORS.muted }}>
+                          {it.variant_name} • {it.sku}
+                        </Text>
+                      </View>
+                      <Text style={{ fontWeight: '700', fontSize: 13, color: COLORS.charcoal }}>
+                        {it.quantity} × {formatCurrency(it.unit_price)}
+                      </Text>
+                    </View>
+                  ))}
+                </Card>
+
+                {/* PDF Print / Share Actions */}
+                <Card>
+                  <Text style={styles.sectionLbl}>Documents (Invoice &amp; Packing Slip)</Text>
+                  <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                    <Btn
+                      title="Share Invoice PDF"
+                      icon="share-outline"
+                      compact
+                      loading={pdfBusy}
+                      onPress={() => handlePrintPdf('invoice', 'share')}
+                      style={{ flex: 1 }}
+                    />
+                    <Btn
+                      title="Print Invoice"
+                      icon="print-outline"
+                      variant="outline"
+                      compact
+                      loading={pdfBusy}
+                      onPress={() => handlePrintPdf('invoice', 'print')}
+                      style={{ flex: 1 }}
+                    />
+                  </View>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <Btn
+                      title="Share Slip PDF"
+                      icon="document-text-outline"
+                      variant="secondary"
+                      compact
+                      loading={pdfBusy}
+                      onPress={() => handlePrintPdf('slip', 'share')}
+                      style={{ flex: 1 }}
+                    />
+                    <Btn
+                      title="Print Slip"
+                      icon="print-outline"
+                      variant="outline"
+                      compact
+                      loading={pdfBusy}
+                      onPress={() => handlePrintPdf('slip', 'print')}
+                      style={{ flex: 1 }}
+                    />
+                  </View>
+                </Card>
+
+                {/* Workflow Transitions */}
+                {activeOrder.status === 'pending_verification' && (
+                  <Card>
+                    <Text style={styles.sectionLbl}>Verify Call &amp; Payment</Text>
+                    <Field
+                      label="Payment UTR / Reference (Optional)"
+                      value={utrRef}
+                      onChangeText={setUtrRef}
+                      placeholder="UTR / Transaction Ref"
+                    />
+                    <Btn
+                      title="Verify Call, Payment & Confirm Stock"
+                      icon="checkmark-done-outline"
+                      variant="primary"
+                      loading={verifyPaymentMutation.isPending}
+                      onPress={() => verifyPaymentMutation.mutate({ id: activeOrder.id, paymentRef: utrRef })}
+                    />
+                  </Card>
+                )}
+
+                {activeOrder.status === 'confirmed' && (
+                  <Card>
+                    <Text style={styles.sectionLbl}>Next Step: Pack Parcel</Text>
+                    <Btn
+                      title="Mark Order as Packed"
+                      icon="cube-outline"
+                      variant="orange"
+                      loading={statusMutation.isPending}
+                      onPress={() => statusMutation.mutate({ id: activeOrder.id, status: 'packed' })}
+                    />
+                  </Card>
+                )}
+
+                {activeOrder.status === 'packed' && (
+                  <Card>
+                    <Text style={styles.sectionLbl}>Next Step: Dispatch Shipment</Text>
+                    <Field label="Courier Partner" value={courierPartner} onChangeText={setCourierPartner} />
+                    <Field label="AWB / Tracking No (Blank = Auto)" value={trackingNo} onChangeText={setTrackingNo} />
+                    <Btn
+                      title="Mark as Shipped"
+                      icon="send-outline"
+                      variant="primary"
+                      loading={statusMutation.isPending}
+                      onPress={() =>
+                        statusMutation.mutate({
+                          id: activeOrder.id,
+                          status: 'shipped',
+                          courier: courierPartner,
+                          tracking: trackingNo,
+                        })
+                      }
+                    />
+                  </Card>
+                )}
+
+                {activeOrder.status === 'shipped' && (
+                  <Card>
+                    <Text style={styles.sectionLbl}>Next Step: Complete Delivery</Text>
+                    <Btn
+                      title="Mark as Delivered"
+                      icon="checkmark-circle-outline"
+                      variant="primary"
+                      loading={statusMutation.isPending}
+                      onPress={() => statusMutation.mutate({ id: activeOrder.id, status: 'delivered' })}
+                    />
+                  </Card>
+                )}
+
+                {activeOrder.status !== 'cancelled' && activeOrder.status !== 'delivered' && (
+                  <Btn
+                    title="Cancel Order"
+                    icon="close-circle-outline"
+                    variant="danger"
+                    compact
+                    onPress={() =>
+                      Alert.alert('Cancel Order', `Cancel ${activeOrder.order_number}? Stock will be restored if deducted.`, [
+                        { text: 'No', style: 'cancel' },
+                        {
+                          text: 'Yes, Cancel',
+                          style: 'destructive',
+                          onPress: () => statusMutation.mutate({ id: activeOrder.id, status: 'cancelled' }),
+                        },
+                      ])
+                    }
+                    style={{ marginTop: 6 }}
+                  />
+                )}
+              </>
+            ) : null}
+          </ScrollView>
+        </View>
+      </Modal>
+
+      {/* Quick Create Manual / Flipkart Order Modal */}
+      <Modal visible={createOpen} animationType="slide" onRequestClose={() => setCreateOpen(false)}>
+        <View style={styles.modalScreen}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>Create Manual / Flipkart Order</Text>
+            <Pressable onPress={() => setCreateOpen(false)}>
+              <Ionicons name="close" size={24} color={COLORS.charcoal} />
+            </Pressable>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+            <SelectPickerField
+              label="Order Channel"
+              value={orderSource}
+              options={[
+                { value: 'b2b_manual', label: 'Direct / Phone / WhatsApp / B2B' },
+                { value: 'flipkart', label: 'Flipkart Marketplace Order' },
+              ]}
+              onSelect={(v) => setOrderSource(v as any)}
+            />
+
+            {orderSource === 'flipkart' ? (
+              <Field label="Flipkart Order ID" required value={extOrderId} onChangeText={setExtOrderId} placeholder="OD..." />
+            ) : null}
+
+            <Field label="Customer Name" required={orderSource !== 'flipkart'} value={custName} onChangeText={setCustName} />
+            <Field label="Phone" required={orderSource !== 'flipkart'} value={custPhone} onChangeText={setCustPhone} keyboardType="phone-pad" />
+            <Field label="Shipping Address" required={orderSource !== 'flipkart'} value={shipAddr} onChangeText={setShipAddr} multiline />
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Field label="City" value={shipCity} onChangeText={setShipCity} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Field label="State" value={shipState} onChangeText={setShipState} />
+              </View>
+            </View>
+            <Field label="Pincode" value={shipPin} onChangeText={setShipPin} keyboardType="numeric" />
+
+            <SelectPickerField
+              label="Product Variant"
+              required
+              value={selectedVariantId}
+              options={variantOptions}
+              onSelect={(val) => {
+                setSelectedVariantId(val);
+                const found = variantOptions.find((v) => v.value === val);
+                if (found) setItemUnitPrice(String(found.price));
+              }}
+            />
+
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Field label="Quantity" required value={itemQty} onChangeText={setItemQty} keyboardType="numeric" />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Field label="Unit Price (₹)" value={itemUnitPrice} onChangeText={setItemUnitPrice} keyboardType="numeric" />
+              </View>
+            </View>
+            <Field label="Shipping Charge (₹)" value={shippingFee} onChangeText={setShippingFee} keyboardType="numeric" />
+
+            <Pressable
+              onPress={() => setAutoConfirm((v) => !v)}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 16 }}
+            >
+              <Ionicons
+                name={autoConfirm ? 'checkbox' : 'square-outline'}
+                size={20}
+                color={COLORS.burgundy}
+              />
+              <Text style={{ fontSize: 13, fontWeight: '600', color: COLORS.charcoal }}>
+                Auto-confirm &amp; deduct shelf stock immediately
+              </Text>
+            </Pressable>
+
+            <Btn
+              title="Create Order"
+              icon="checkmark-circle-outline"
+              loading={createOrderMutation.isPending}
+              onPress={handleCreateOrder}
+            />
+          </ScrollView>
+        </View>
+      </Modal>
+
+      <BarcodeScannerModal
+        visible={scannerOpen}
+        title="Scan Packing Slip / Invoice QR"
+        onClose={() => setScannerOpen(false)}
+        onScanned={handleQrScanned}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  metricsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingTop: 12,
+  },
+  toolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 8,
+  },
+  searchWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13,
+    color: COLORS.charcoal,
+    padding: 0,
+  },
+  pillRow: {
+    maxHeight: 38,
+    marginBottom: 4,
+  },
+  pill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  pillActive: {
+    backgroundColor: COLORS.burgundy,
+    borderColor: COLORS.burgundy,
+  },
+  pillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.muted,
+  },
+  ordCode: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.charcoal,
+  },
+  custName: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.charcoal,
+    marginTop: 5,
+  },
+  ordSub: {
+    fontSize: 11,
+    color: COLORS.muted,
+    marginTop: 2,
+  },
+  ordBottom: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
+  },
+  ordAmount: {
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.burgundy,
+  },
+  modalScreen: {
+    flex: 1,
+    backgroundColor: COLORS.bg,
+    paddingTop: 44,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: COLORS.white,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.charcoal,
+  },
+  sectionLbl: {
+    fontSize: 11,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    color: COLORS.burgundy,
+    marginBottom: 8,
+    letterSpacing: 0.4,
+  },
+  lineItem: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 7,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F3F4F6',
+  },
+});

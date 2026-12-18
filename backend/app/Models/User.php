@@ -29,6 +29,9 @@ class User extends Authenticatable
         'phone',
         'customer_code',
         'password',
+        'mobile_access_code_hash',
+        'mobile_access_code_hint',
+        'mobile_access_code_updated_at',
         'role',
         'status',
         'google_id',
@@ -43,6 +46,7 @@ class User extends Authenticatable
      */
     protected $hidden = [
         'password',
+        'mobile_access_code_hash',
         'remember_token',
     ];
 
@@ -55,6 +59,7 @@ class User extends Authenticatable
     {
         return [
             'email_verified_at' => 'datetime',
+            'mobile_access_code_updated_at' => 'datetime',
             'password' => 'hashed',
         ];
     }

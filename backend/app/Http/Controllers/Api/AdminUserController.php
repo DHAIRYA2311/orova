@@ -26,6 +26,9 @@ class AdminUserController extends Controller
             'role' => $u->role ?: User::ROLE_CUSTOMER,
             'status' => $u->status ?: 'active',
             'has_password_set' => !empty($u->password),
+            'has_mobile_code' => !empty($u->mobile_access_code_hash),
+            'mobile_code_hint' => $u->mobile_access_code_hint,
+            'mobile_code_updated_at' => $u->mobile_access_code_updated_at?->toIso8601String(),
             'auth_provider' => $u->auth_provider ?: 'email',
             'email_verified_at' => $u->email_verified_at?->toIso8601String(),
             'created_at' => $u->created_at?->toIso8601String(),
@@ -310,6 +313,134 @@ class AdminUserController extends Controller
         return response()->json([
             'success' => true,
             'message' => $msg,
+        ]);
+    }
+
+    /**
+     * Generate or assign a unique personal Mobile Access Code for an Admin or Manager.
+     */
+    public function setMobileAccessCode(Request $request, $id): JsonResponse
+    {
+        $actor = $request->user();
+        $user = User::findOrFail($id);
+
+        if (!in_array($user->role, [User::ROLE_ADMIN, User::ROLE_MANAGER], true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Mobile access codes are restricted to Admin and Manager accounts only.',
+            ], 422);
+        }
+
+        if ($actor && !$actor->isAdmin() && $user->isAdmin()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only Admin users can manage an Admin mobile access code.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'generate' => 'nullable|boolean',
+            'code' => 'nullable|string|min:6|max:32',
+        ]);
+
+        $otherAdmins = User::whereIn('role', [User::ROLE_ADMIN, User::ROLE_MANAGER])
+            ->where('id', '!=', $user->id)
+            ->whereNotNull('mobile_access_code_hash')
+            ->get();
+
+        if (!empty($validated['code'])) {
+            $plainCode = trim((string) $validated['code']);
+            if (strlen($plainCode) < 6) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Access code must be at least 6 characters.',
+                ], 422);
+            }
+            foreach ($otherAdmins as $other) {
+                if (Hash::check($plainCode, $other->mobile_access_code_hash)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'This access code is already assigned to another Admin/Manager. Please choose a different code.',
+                    ], 422);
+                }
+            }
+        } else {
+            $plainCode = '';
+            for ($attempt = 0; $attempt < 20; $attempt++) {
+                $candidate = (string) random_int(100000, 999999);
+                $collision = false;
+                foreach ($otherAdmins as $other) {
+                    if (Hash::check($candidate, $other->mobile_access_code_hash)) {
+                        $collision = true;
+                        break;
+                    }
+                }
+                if (!$collision) {
+                    $plainCode = $candidate;
+                    break;
+                }
+            }
+        }
+
+        $hint = str_repeat('•', max(2, strlen($plainCode) - 2)) . substr($plainCode, -2);
+
+        $user->update([
+            'mobile_access_code_hash' => Hash::make($plainCode),
+            'mobile_access_code_hint' => $hint,
+            'mobile_access_code_updated_at' => now(),
+        ]);
+
+        SecurityService::logAudit(
+            'user.mobile_code_set',
+            'users',
+            "Updated mobile access code for {$user->name} ({$user->email})",
+            $actor,
+            ['severity' => 'warning', 'target_type' => 'user', 'target_id' => $user->id, 'target_label' => $user->email, 'request' => $request]
+        );
+
+        return response()->json([
+            'success' => true,
+            'access_code' => $plainCode,
+            'message' => "Personal mobile access code updated for {$user->name}. Copy it now — it won't be shown again.",
+            'user' => $this->formatUser($user->fresh()),
+        ]);
+    }
+
+    /**
+     * Revoke a user's Mobile Access Code and invalidate active Expo app tokens.
+     */
+    public function revokeMobileAccessCode(Request $request, $id): JsonResponse
+    {
+        $actor = $request->user();
+        $user = User::findOrFail($id);
+
+        if ($actor && !$actor->isAdmin() && $user->isAdmin()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only Admin users can revoke an Admin mobile access code.',
+            ], 403);
+        }
+
+        $user->update([
+            'mobile_access_code_hash' => null,
+            'mobile_access_code_hint' => null,
+            'mobile_access_code_updated_at' => null,
+        ]);
+
+        $user->tokens()->where('name', 'like', 'Expo App%')->delete();
+
+        SecurityService::logAudit(
+            'user.mobile_code_revoked',
+            'users',
+            "Revoked mobile access code for {$user->name} ({$user->email})",
+            $actor,
+            ['severity' => 'warning', 'target_type' => 'user', 'target_id' => $user->id, 'target_label' => $user->email, 'request' => $request]
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => "Mobile access code revoked for {$user->name}.",
+            'user' => $this->formatUser($user->fresh()),
         ]);
     }
 

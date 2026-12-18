@@ -1,0 +1,741 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Image,
+  Modal,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, getApiBaseUrl } from '../lib/api';
+import {
+  Badge,
+  Btn,
+  Card,
+  EmptyState,
+  Field,
+  SelectPickerField,
+} from '../components/Ui';
+import { COLORS, extractApiError, formatCurrency, resolveMediaUrl } from '../theme';
+
+export function ProductsScreen() {
+  const queryClient = useQueryClient();
+  const apiBase = getApiBaseUrl();
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft' | 'archived'>('all');
+
+  // Product Form Modal
+  const [productModalOpen, setProductModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<any | null>(null);
+  const [name, setName] = useState('');
+  const [productCode, setProductCode] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [status, setStatus] = useState('published');
+  const [productFormType, setProductFormType] = useState('Powder');
+  const [shortDesc, setShortDesc] = useState('');
+  const [primaryImage, setPrimaryImage] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+
+  // Initial variant fields when creating a new product
+  const [initVariantName, setInitVariantName] = useState('100g Pouch');
+  const [initWeightGrams, setInitWeightGrams] = useState('100');
+  const [initMrp, setInitMrp] = useState('149');
+  const [initSelling, setInitSelling] = useState('119');
+  const [initStock, setInitStock] = useState('0');
+
+  // Variants Modal
+  const [variantsProduct, setVariantsProduct] = useState<any | null>(null);
+  const [newVarName, setNewVarName] = useState('');
+  const [newVarWeight, setNewVarWeight] = useState('100');
+  const [newVarMrp, setNewVarMrp] = useState('');
+  const [newVarSelling, setNewVarSelling] = useState('');
+  const [newVarStock, setNewVarStock] = useState('0');
+
+  const { data: productsData, isLoading, refetch, isRefetching } = useQuery({
+    queryKey: ['mobile-products'],
+    queryFn: async () => {
+      const res = await api.get('/api/admin/products?per_page=100');
+      return res.data;
+    },
+  });
+
+  const { data: categoriesData, isLoading: loadingCats } = useQuery({
+    queryKey: ['mobile-categories'],
+    queryFn: async () => {
+      const res = await api.get('/api/admin/categories');
+      return res.data;
+    },
+  });
+
+  const products: any[] = useMemo(
+    () => productsData?.data || productsData?.products?.data || productsData?.products || [],
+    [productsData]
+  );
+
+  const categories: any[] = useMemo(
+    () => categoriesData?.categories || categoriesData?.data || categoriesData || [],
+    [categoriesData]
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return products.filter((p) => {
+      if (statusFilter !== 'all' && p.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        p.name?.toLowerCase().includes(q) ||
+        p.product_code?.toLowerCase().includes(q) ||
+        p.variants?.some((v: any) => v.sku?.toLowerCase().includes(q))
+      );
+    });
+  }, [products, search, statusFilter]);
+
+  const saveProductMutation = useMutation({
+    mutationFn: async (payload: { id?: number; body: any }) => {
+      if (payload.id) {
+        const res = await api.put(`/api/admin/products/${payload.id}`, payload.body);
+        return res.data;
+      }
+      const res = await api.post('/api/admin/products', payload.body);
+      return res.data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['mobile-products'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      setProductModalOpen(false);
+      Alert.alert('Saved', editingProduct ? 'Product updated.' : 'Product created.');
+    },
+    onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Failed to save product.')),
+  });
+
+  const addVariantMutation = useMutation({
+    mutationFn: async ({ productId, body }: { productId: number; body: any }) => {
+      const res = await api.post(`/api/admin/products/${productId}/variants`, body);
+      return res.data;
+    },
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: ['mobile-products'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      setNewVarName('');
+      setNewVarMrp('');
+      setNewVarSelling('');
+      setNewVarStock('0');
+      if (variantsProduct) {
+        setVariantsProduct((prev: any) =>
+          prev ? { ...prev, variants: [...(prev.variants || []), created] } : prev
+        );
+      }
+    },
+    onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Failed to add variant.')),
+  });
+
+  const deleteVariantMutation = useMutation({
+    mutationFn: async (variantId: number) => {
+      await api.delete(`/api/admin/variants/${variantId}`);
+      return variantId;
+    },
+    onSuccess: (deletedId) => {
+      queryClient.invalidateQueries({ queryKey: ['mobile-products'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      setVariantsProduct((prev: any) =>
+        prev ? { ...prev, variants: (prev.variants || []).filter((v: any) => v.id !== deletedId) } : prev
+      );
+    },
+    onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Could not delete variant.')),
+  });
+
+  const openCreateModal = () => {
+    setEditingProduct(null);
+    setName('');
+    setProductCode('');
+    setCategoryId(categories[0] ? String(categories[0].id) : '');
+    setStatus('published');
+    setProductFormType('Powder');
+    setShortDesc('');
+    setPrimaryImage('');
+    setInitVariantName('100g Pouch');
+    setInitWeightGrams('100');
+    setInitMrp('149');
+    setInitSelling('119');
+    setInitStock('0');
+    setProductModalOpen(true);
+  };
+
+  const openEditModal = (p: any) => {
+    setEditingProduct(p);
+    setName(p.name || '');
+    setProductCode(p.product_code || '');
+    setCategoryId(p.category_id ? String(p.category_id) : '');
+    setStatus(p.status || 'published');
+    setProductFormType(p.product_form || 'Powder');
+    setShortDesc(p.short_description || '');
+    setPrimaryImage(p.primary_image || '');
+    setProductModalOpen(true);
+  };
+
+  const handlePickOrCaptureImage = async (source: 'camera' | 'gallery') => {
+    try {
+      const perm =
+        source === 'camera'
+          ? await ImagePicker.requestCameraPermissionsAsync()
+          : await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+      if (!perm.granted) {
+        Alert.alert('Permission Required', `Please grant ${source} permission to upload product images.`);
+        return;
+      }
+
+      const result =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync({
+              mediaTypes: ['images'],
+              allowsEditing: true,
+              quality: 0.8,
+            })
+          : await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              allowsEditing: true,
+              quality: 0.8,
+            });
+
+      if (result.canceled || !result.assets?.[0]?.uri) return;
+
+      const asset = result.assets[0];
+      setUploadingPhoto(true);
+      const formData = new FormData();
+      formData.append('image', {
+        uri: asset.uri,
+        name: asset.fileName || `product-${Date.now()}.jpg`,
+        type: asset.mimeType || 'image/jpeg',
+      } as any);
+
+      const uploadRes = await api.post('/api/admin/media/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+
+      if (uploadRes.data?.url) {
+        setPrimaryImage(uploadRes.data.url);
+      }
+    } catch (err: any) {
+      Alert.alert('Upload Failed', extractApiError(err, 'Could not upload photo.'));
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const handleSaveProduct = () => {
+    if (!name.trim()) {
+      Alert.alert('Required', 'Product name is required.');
+      return;
+    }
+
+    const body: any = {
+      name: name.trim(),
+      product_code: productCode.trim() || undefined,
+      category_id: categoryId ? Number(categoryId) : null,
+      status,
+      product_form: productFormType,
+      short_description: shortDesc.trim() || null,
+      primary_image: primaryImage.trim() || null,
+    };
+
+    if (!editingProduct && initWeightGrams && Number(initWeightGrams) > 0) {
+      body.variants = [
+        {
+          name: initVariantName.trim() || `${initWeightGrams}g Pouch`,
+          weight_grams: Number(initWeightGrams),
+          mrp: Number(initMrp || 0),
+          selling_price: Number(initSelling || 0),
+          stock_quantity: Number(initStock || 0),
+        },
+      ];
+    }
+
+    saveProductMutation.mutate({ id: editingProduct?.id, body });
+  };
+
+  const previewImgUri = resolveMediaUrl(primaryImage, apiBase);
+
+  return (
+    <View style={{ flex: 1 }}>
+      {/* Top Toolbar */}
+      <View style={styles.toolbar}>
+        <View style={styles.searchWrap}>
+          <Ionicons name="search" size={16} color={COLORS.subtle} />
+          <TextInput
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search products or SKUs..."
+            placeholderTextColor={COLORS.subtle}
+            style={styles.searchInput}
+          />
+          {search ? (
+            <Pressable onPress={() => setSearch('')}>
+              <Ionicons name="close-circle" size={16} color={COLORS.subtle} />
+            </Pressable>
+          ) : null}
+        </View>
+        <Btn title="New" icon="add" onPress={openCreateModal} compact />
+      </View>
+
+      {/* Filter Pills */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pillRow} contentContainerStyle={{ gap: 6, paddingHorizontal: 14 }}>
+        {(['all', 'published', 'draft', 'archived'] as const).map((st) => {
+          const active = statusFilter === st;
+          return (
+            <Pressable
+              key={st}
+              onPress={() => setStatusFilter(st)}
+              style={[styles.pill, active && styles.pillActive]}
+            >
+              <Text style={[styles.pillText, active && { color: '#fff' }]}>
+                {st.toUpperCase()}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      {/* Product List */}
+      <FlatList
+        data={filtered}
+        keyExtractor={(item) => String(item.id)}
+        contentContainerStyle={{ padding: 14, paddingBottom: 32 }}
+        refreshControl={
+          <RefreshControl refreshing={isRefetching} onRefresh={() => { refetch(); }} tintColor={COLORS.burgundy} />
+        }
+        renderItem={({ item: p }) => {
+          const img = resolveMediaUrl(p.primary_image, apiBase);
+          const totalStock = (p.variants || []).reduce(
+            (s: number, v: any) => s + (Number(v.stock_quantity) || 0),
+            0
+          );
+          return (
+            <Card>
+              <View style={{ flexDirection: 'row', gap: 12 }}>
+                <View style={styles.thumb}>
+                  {img ? (
+                    <Image source={{ uri: img }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+                  ) : (
+                    <Ionicons name="leaf-outline" size={24} color={COLORS.burgundy} />
+                  )}
+                </View>
+
+                <View style={{ flex: 1 }}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <Text style={styles.prodTitle} numberOfLines={1}>
+                      {p.name}
+                    </Text>
+                    <Badge
+                      label={String(p.status || 'published').toUpperCase()}
+                      tone={p.status === 'published' ? 'emerald' : p.status === 'draft' ? 'amber' : 'neutral'}
+                    />
+                  </View>
+
+                  <Text style={styles.prodSub}>
+                    {p.product_code || 'NO CODE'} • {p.category?.name || 'Uncategorized'}
+                  </Text>
+
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 }}>
+                    <Text style={styles.priceTag}>{formatCurrency(p.base_price)}</Text>
+                    <Text style={styles.metaText}>
+                      {(p.variants || []).length} variants • {totalStock} pouches
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              <View style={styles.cardActions}>
+                <Btn
+                  title="Edit & Photo"
+                  icon="create-outline"
+                  variant="outline"
+                  compact
+                  onPress={() => openEditModal(p)}
+                  style={{ flex: 1 }}
+                />
+                <Btn
+                  title={`Variants (${(p.variants || []).length})`}
+                  icon="pricetags-outline"
+                  variant="primary"
+                  compact
+                  onPress={() => setVariantsProduct(p)}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </Card>
+          );
+        }}
+        ListEmptyComponent={
+          isLoading ? (
+            <ActivityIndicator size="large" color={COLORS.burgundy} style={{ marginTop: 40 }} />
+          ) : (
+            <EmptyState icon="cube-outline" title="No products found" subtitle="Tap + New to add a dehydrated product." />
+          )
+        }
+      />
+
+      {/* Add / Edit Product Modal */}
+      <Modal visible={productModalOpen} animationType="slide" onRequestClose={() => setProductModalOpen(false)}>
+        <View style={styles.modalScreen}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle}>
+              {editingProduct ? `Edit: ${editingProduct.name}` : 'Create New Product'}
+            </Text>
+            <Pressable onPress={() => setProductModalOpen(false)}>
+              <Ionicons name="close" size={24} color={COLORS.charcoal} />
+            </Pressable>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+            {/* Photo Capture / Gallery Upload */}
+            <Text style={styles.sectionLabel}>Product Photo</Text>
+            <View style={styles.photoBox}>
+              <View style={styles.photoPreview}>
+                {uploadingPhoto ? (
+                  <ActivityIndicator color={COLORS.burgundy} />
+                ) : previewImgUri ? (
+                  <Image source={{ uri: previewImgUri }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+                ) : (
+                  <Ionicons name="image-outline" size={28} color={COLORS.subtle} />
+                )}
+              </View>
+              <View style={{ flex: 1, gap: 8 }}>
+                <Btn
+                  title="Take Camera Photo"
+                  icon="camera-outline"
+                  compact
+                  onPress={() => handlePickOrCaptureImage('camera')}
+                  disabled={uploadingPhoto}
+                />
+                <Btn
+                  title="Pick from Gallery"
+                  icon="images-outline"
+                  variant="outline"
+                  compact
+                  onPress={() => handlePickOrCaptureImage('gallery')}
+                  disabled={uploadingPhoto}
+                />
+              </View>
+            </View>
+
+            <Field label="Product Name" required value={name} onChangeText={setName} placeholder="e.g. Beetroot Powder" />
+            <Field label="Product Code" value={productCode} onChangeText={setProductCode} placeholder="Auto-generated if empty" />
+
+            <SelectPickerField
+              label="Category"
+              value={categoryId}
+              loading={loadingCats}
+              options={categories.map((c: any) => ({ value: String(c.id), label: c.name }))}
+              onSelect={setCategoryId}
+            />
+
+            <SelectPickerField
+              label="Status"
+              value={status}
+              options={[
+                { value: 'published', label: 'Published (Live on Store)' },
+                { value: 'draft', label: 'Draft (Hidden)' },
+                { value: 'archived', label: 'Archived' },
+              ]}
+              onSelect={setStatus}
+            />
+
+            <SelectPickerField
+              label="Product Form"
+              value={productFormType}
+              options={['Powder', 'Flakes', 'Slices', 'Granules', 'Whole Leaves', 'Cubes'].map((f) => ({
+                value: f,
+                label: f,
+              }))}
+              onSelect={setProductFormType}
+            />
+
+            <Field
+              label="Short Description"
+              value={shortDesc}
+              onChangeText={setShortDesc}
+              multiline
+              placeholder="100% pure dehydrated..."
+            />
+
+            {!editingProduct && (
+              <View style={styles.initVarBox}>
+                <Text style={styles.sectionLabel}>Default Pouch Variant</Text>
+                <Field label="Variant Label" value={initVariantName} onChangeText={setInitVariantName} />
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flex: 1 }}>
+                    <Field label="Weight (g)" value={initWeightGrams} onChangeText={setInitWeightGrams} keyboardType="numeric" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Field label="Initial Stock" value={initStock} onChangeText={setInitStock} keyboardType="numeric" />
+                  </View>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flex: 1 }}>
+                    <Field label="MRP (₹)" value={initMrp} onChangeText={setInitMrp} keyboardType="numeric" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Field label="Selling Price (₹)" value={initSelling} onChangeText={setInitSelling} keyboardType="numeric" />
+                  </View>
+                </View>
+              </View>
+            )}
+
+            <Btn
+              title={editingProduct ? 'Save Changes' : 'Create Product'}
+              icon="checkmark-circle-outline"
+              onPress={handleSaveProduct}
+              loading={saveProductMutation.isPending}
+              style={{ marginTop: 8 }}
+            />
+          </ScrollView>
+        </View>
+      </Modal>
+
+      {/* Variants Sheet Modal */}
+      <Modal visible={Boolean(variantsProduct)} animationType="slide" onRequestClose={() => setVariantsProduct(null)}>
+        <View style={styles.modalScreen}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle} numberOfLines={1}>
+              Variants — {variantsProduct?.name}
+            </Text>
+            <Pressable onPress={() => setVariantsProduct(null)}>
+              <Ionicons name="close" size={24} color={COLORS.charcoal} />
+            </Pressable>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+            {(variantsProduct?.variants || []).map((v: any) => (
+              <Card key={v.id}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontWeight: '700', fontSize: 14, color: COLORS.charcoal }}>
+                      {v.name} ({v.weight_grams}g)
+                    </Text>
+                    <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 2 }}>{v.sku}</Text>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.burgundy, marginTop: 4 }}>
+                      Sell: {formatCurrency(v.selling_price)} • MRP: {formatCurrency(v.mrp)} • Stock: {v.stock_quantity}
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() =>
+                      Alert.alert('Delete Variant', `Remove ${v.name} (${v.sku})?`, [
+                        { text: 'Cancel', style: 'cancel' },
+                        { text: 'Delete', style: 'destructive', onPress: () => deleteVariantMutation.mutate(v.id) },
+                      ])
+                    }
+                    style={{ padding: 8 }}
+                  >
+                    <Ionicons name="trash-outline" size={18} color={COLORS.rose} />
+                  </Pressable>
+                </View>
+              </Card>
+            ))}
+
+            <View style={[styles.initVarBox, { marginTop: 10 }]}>
+              <Text style={styles.sectionLabel}>Add New Pouch Variant</Text>
+              <Field label="Variant Name" required value={newVarName} onChangeText={setNewVarName} placeholder="e.g. 200g Eco Pouch" />
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <Field label="Weight (g)" required value={newVarWeight} onChangeText={setNewVarWeight} keyboardType="numeric" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Field label="Opening Stock" value={newVarStock} onChangeText={setNewVarStock} keyboardType="numeric" />
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <View style={{ flex: 1 }}>
+                  <Field label="MRP (₹)" required value={newVarMrp} onChangeText={setNewVarMrp} keyboardType="numeric" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Field label="Selling Price (₹)" required value={newVarSelling} onChangeText={setNewVarSelling} keyboardType="numeric" />
+                </View>
+              </View>
+              <Btn
+                title="Add Variant"
+                icon="add-circle-outline"
+                loading={addVariantMutation.isPending}
+                onPress={() => {
+                  if (!variantsProduct || !newVarName.trim() || !newVarWeight || !newVarSelling) {
+                    Alert.alert('Missing Fields', 'Enter Variant Name, Weight (g), and Selling Price.');
+                    return;
+                  }
+                  addVariantMutation.mutate({
+                    productId: variantsProduct.id,
+                    body: {
+                      name: newVarName.trim(),
+                      weight_grams: Number(newVarWeight),
+                      mrp: Number(newVarMrp || newVarSelling),
+                      selling_price: Number(newVarSelling),
+                      stock_quantity: Number(newVarStock || 0),
+                    },
+                  });
+                }}
+              />
+            </View>
+          </ScrollView>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  toolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 8,
+  },
+  searchWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontSize: 13,
+    color: COLORS.charcoal,
+    padding: 0,
+  },
+  pillRow: {
+    maxHeight: 38,
+    marginBottom: 4,
+  },
+  pill: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  pillActive: {
+    backgroundColor: COLORS.charcoal,
+    borderColor: COLORS.charcoal,
+  },
+  pillText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.muted,
+  },
+  thumb: {
+    width: 68,
+    height: 68,
+    borderRadius: 12,
+    backgroundColor: COLORS.cream,
+    borderWidth: 1,
+    borderColor: COLORS.creamBorder,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  prodTitle: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '800',
+    color: COLORS.charcoal,
+  },
+  prodSub: {
+    fontSize: 11,
+    color: COLORS.muted,
+    marginTop: 2,
+  },
+  priceTag: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: COLORS.burgundy,
+  },
+  metaText: {
+    fontSize: 11,
+    color: COLORS.muted,
+  },
+  cardActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F3F4F6',
+  },
+  modalScreen: {
+    flex: 1,
+    backgroundColor: COLORS.bg,
+    paddingTop: 44,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: COLORS.white,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  modalTitle: {
+    flex: 1,
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.charcoal,
+    paddingRight: 10,
+  },
+  sectionLabel: {
+    fontSize: 12,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    color: COLORS.burgundy,
+    marginBottom: 10,
+    letterSpacing: 0.5,
+  },
+  photoBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    padding: 12,
+    borderRadius: 16,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 16,
+  },
+  photoPreview: {
+    width: 82,
+    height: 82,
+    borderRadius: 14,
+    backgroundColor: COLORS.cream,
+    borderWidth: 1,
+    borderColor: COLORS.creamBorder,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  initVarBox: {
+    padding: 14,
+    borderRadius: 16,
+    backgroundColor: COLORS.cream,
+    borderWidth: 1,
+    borderColor: COLORS.creamBorder,
+    marginBottom: 14,
+  },
+});

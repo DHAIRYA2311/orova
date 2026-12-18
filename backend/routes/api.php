@@ -37,6 +37,7 @@ use App\Http\Controllers\Api\SystemSetupController;
 
 // Public Authentication
 Route::post('/login', [AuthController::class, 'login']);
+Route::post('/auth/code-login', [AuthController::class, 'codeLogin'])->middleware('throttle:10,1');
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:5,1');
 Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:10,1');
@@ -218,6 +219,8 @@ Route::middleware(['auth:sanctum', 'role:admin,manager'])->prefix('admin')->grou
     Route::apiResource('users', AdminUserController::class)->except(['show', 'create', 'edit']);
     Route::patch('users/{id}/toggle-status', [AdminUserController::class, 'toggleStatus']);
     Route::post('users/{id}/resend-invite', [AdminUserController::class, 'resendSetupEmail']);
+    Route::post('users/{id}/mobile-code', [AdminUserController::class, 'setMobileAccessCode']);
+    Route::delete('users/{id}/mobile-code', [AdminUserController::class, 'revokeMobileAccessCode']);
 
     // Security Panel
     Route::prefix('security')->group(function () {

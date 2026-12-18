@@ -122,6 +122,81 @@ class AuthController extends Controller
     }
 
     /**
+     * Authenticate an active Admin or Manager using only their personal Mobile Access Code.
+     */
+    public function codeLogin(Request $request)
+    {
+        $request->validate([
+            'code' => 'required|string|min:4|max:32',
+        ]);
+
+        $rawCode = trim((string) $request->input('code'));
+        $ip = $request->ip();
+        $lockKey = 'mobile-code:' . ($ip ?: 'unknown');
+
+        $lockout = SecurityService::checkLoginLockout($lockKey, $ip);
+        if ($lockout) {
+            SecurityService::recordLoginAttempt($lockKey, null, 'locked', 'Too many invalid access code attempts', $request);
+            SecurityService::logAudit(
+                'login.code_locked',
+                'auth',
+                "Blocked mobile access code attempts from IP {$ip} ({$lockout['attempts']} failures)",
+                null,
+                ['severity' => 'critical', 'ip_address' => $ip, 'request' => $request]
+            );
+            return response()->json([
+                'message' => "Too many invalid code attempts. Try again in {$lockout['retry_after_minutes']} minute(s).",
+            ], 429);
+        }
+
+        $candidates = User::whereIn('role', [User::ROLE_ADMIN, User::ROLE_MANAGER])
+            ->where('status', 'active')
+            ->whereNotNull('mobile_access_code_hash')
+            ->get();
+
+        $matchedUser = null;
+        foreach ($candidates as $candidate) {
+            if (!empty($candidate->mobile_access_code_hash) && Hash::check($rawCode, $candidate->mobile_access_code_hash)) {
+                $matchedUser = $candidate;
+                break;
+            }
+        }
+
+        if (!$matchedUser) {
+            SecurityService::recordLoginAttempt($lockKey, null, 'failed', 'Invalid mobile access code', $request);
+            SecurityService::logAudit(
+                'login.code_failed',
+                'auth',
+                "Invalid mobile access code entered from IP {$ip}",
+                null,
+                ['severity' => 'warning', 'ip_address' => $ip, 'request' => $request]
+            );
+
+            return response()->json([
+                'message' => 'Invalid access code. Ask an Admin in Portal → Users & Roles to generate or check your code.',
+            ], 401);
+        }
+
+        $deviceLabel = SecurityService::parseDeviceLabel($request->userAgent());
+        $token = $matchedUser->createToken("Expo App ({$deviceLabel})")->plainTextToken;
+
+        SecurityService::recordLoginAttempt($matchedUser->email, $matchedUser, 'success', 'Mobile access code login', $request);
+        SecurityService::logAudit(
+            'login.code_success',
+            'auth',
+            "{$matchedUser->name} ({$matchedUser->role}) signed into Expo app via personal access code",
+            $matchedUser,
+            ['severity' => 'info', 'request' => $request]
+        );
+
+        return response()->json([
+            'message' => 'Access code verified',
+            'user' => $matchedUser,
+            'token' => $token,
+        ]);
+    }
+
+    /**
      * Register a new customer account.
      */
     public function register(Request $request)

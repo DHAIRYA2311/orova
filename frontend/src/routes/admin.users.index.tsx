@@ -20,6 +20,8 @@ import {
   Trash2,
   Send,
   Lock,
+  Smartphone,
+  Copy,
 } from "lucide-react";
 
 export const Route = createFileRoute("/admin/users/")({
@@ -68,6 +70,11 @@ function AdminUsersPage() {
     role: "staff",
     status: "active",
   });
+
+  // Mobile Access Code Modal
+  const [mobileCodeUser, setMobileCodeUser] = useState<any | null>(null);
+  const [customMobileCode, setCustomMobileCode] = useState("");
+  const [revealedMobileCode, setRevealedMobileCode] = useState<string | null>(null);
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["admin-users", roleFilter, statusFilter, search],
@@ -159,6 +166,38 @@ function AdminUsersPage() {
     },
     onError: (err: any) => {
       toast.error(err?.response?.data?.message || "Failed to delete user.");
+    },
+  });
+
+  const setMobileCodeMutation = useMutation({
+    mutationFn: async ({ id, code }: { id: number; code?: string }) => {
+      const res = await axios.post(`/api/admin/users/${id}/mobile-code`, code ? { code } : { generate: true });
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      setRevealedMobileCode(res.access_code || null);
+      setCustomMobileCode("");
+      queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      toast.success("Mobile access code updated!");
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.message || "Could not update mobile access code.");
+    },
+  });
+
+  const revokeMobileCodeMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await axios.delete(`/api/admin/users/${id}/mobile-code`);
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      setRevealedMobileCode(null);
+      setMobileCodeUser(null);
+      queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      toast.success(res.message || "Mobile access code revoked.");
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.message || "Could not revoke mobile access code.");
     },
   });
 
@@ -421,6 +460,26 @@ function AdminUsersPage() {
 
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
+                          {(u.role === "admin" || u.role === "manager") && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMobileCodeUser(u);
+                                setCustomMobileCode("");
+                                setRevealedMobileCode(null);
+                              }}
+                              title="Manage Expo Mobile App Access Code"
+                              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1 ${
+                                u.has_mobile_code
+                                  ? "border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100"
+                                  : "border-gray-200 hover:border-[#541B2B]/40 hover:bg-[#F5EFE5]/50 text-gray-700"
+                              }`}
+                            >
+                              <Smartphone className="w-3 h-3" />
+                              <span>{u.has_mobile_code ? `App ${u.mobile_code_hint || "Code"}` : "Set App Code"}</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             disabled={resendInviteMutation.isPending}
@@ -687,6 +746,122 @@ function AdminUsersPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Manage Mobile Access Code Modal (Admin & Manager Only) */}
+      {mobileCodeUser && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-gray-200 shadow-2xl w-full max-w-md p-6 space-y-5">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-gray-900">Expo App Access Code</h3>
+                <p className="text-xs text-gray-500">
+                  {mobileCodeUser.name} ({mobileCodeUser.role.toUpperCase()})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileCodeUser(null);
+                  setRevealedMobileCode(null);
+                }}
+                className="p-1 text-gray-400 hover:text-gray-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {revealedMobileCode ? (
+              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-3 text-center">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 block">
+                  New Personal Access Code (Shown Once)
+                </span>
+                <div className="text-2xl font-mono font-bold tracking-[0.25em] text-gray-900 bg-white py-3 rounded-xl border border-emerald-200">
+                  {revealedMobileCode}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(revealedMobileCode);
+                    toast.success("Access code copied!");
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy Access Code</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4 text-xs">
+                <div className="p-3.5 rounded-2xl bg-[#F5EFE5]/80 border border-[#e6dac8] text-[#541B2B]">
+                  Enter this personal code inside the <strong>OROVA Admin Expo Go app</strong> to sign in immediately without typing email or password.
+                </div>
+
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={setMobileCodeMutation.isPending}
+                    onClick={() => setMobileCodeMutation.mutate({ id: mobileCodeUser.id })}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#541B2B] hover:bg-[#3f1320] text-white font-bold flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>{setMobileCodeMutation.isPending ? "Generating..." : "Auto-Generate 6-Digit Code"}</span>
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (customMobileCode.trim().length < 6) {
+                      toast.error("Access code must be at least 6 characters.");
+                      return;
+                    }
+                    setMobileCodeMutation.mutate({ id: mobileCodeUser.id, code: customMobileCode.trim() });
+                  }}
+                  className="space-y-2 pt-2 border-t border-gray-100"
+                >
+                  <label className="font-bold text-gray-700 block">Or Set Custom Code (min 6 chars)</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={customMobileCode}
+                      onChange={(e) => setCustomMobileCode(e.target.value)}
+                      placeholder="e.g. 482910 or ORO924"
+                      className="flex-1 px-3.5 py-2 rounded-xl border border-gray-200 font-mono text-xs focus:outline-none focus:border-[#541B2B]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={setMobileCodeMutation.isPending || customMobileCode.trim().length < 6}
+                      className="px-4 py-2 rounded-xl bg-black text-white font-bold disabled:opacity-50"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </form>
+
+                {mobileCodeUser.has_mobile_code && (
+                  <div className="pt-2 border-t border-gray-100 flex justify-between items-center">
+                    <span className="text-[11px] text-gray-500">
+                      Current code: <strong className="font-mono">{mobileCodeUser.mobile_code_hint}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={revokeMobileCodeMutation.isPending}
+                      onClick={() => {
+                        if (window.confirm(`Revoke mobile access code for ${mobileCodeUser.name}?`)) {
+                          revokeMobileCodeMutation.mutate(mobileCodeUser.id);
+                        }
+                      }}
+                      className="text-rose-600 font-bold hover:underline"
+                    >
+                      Revoke Code
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
