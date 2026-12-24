@@ -19,6 +19,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { COLORS, extractApiError, resolveBrandIdentity } from '../theme';
 import { Badge, Btn, Field } from '../components/Ui';
 
+const BUNDLED_OROVA_LOGO = require('../../assets/orova-logo.png');
+
 export function LoginScreen() {
   const { codeLogin, emailLogin, apiUrl, changeServerUrl } = useAuth();
   const [mode, setMode] = useState<'code' | 'email'>('code');
@@ -85,15 +87,13 @@ export function LoginScreen() {
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         {/* Top Brand Card */}
         <View style={styles.brandBanner}>
-          {brand.logoUrl ? (
-            <View style={styles.logoFrame}>
-              <Image source={{ uri: brand.logoUrl }} style={styles.logoImg} resizeMode="contain" />
-            </View>
-          ) : (
-            <View style={[styles.logoFrame, { backgroundColor: COLORS.burgundy }]}>
-              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 22 }}>O.</Text>
-            </View>
-          )}
+          <View style={styles.logoFrame}>
+            <Image
+              source={brand.logoUrl ? { uri: brand.logoUrl } : BUNDLED_OROVA_LOGO}
+              style={styles.logoImg}
+              resizeMode="contain"
+            />
+          </View>
           <Text style={styles.brandTitle}>{brand.brandName} Admin App</Text>
           <Text style={styles.brandSub}>{brand.legalName}</Text>
           <View style={{ marginTop: 8 }}>

@@ -10,6 +10,8 @@ import {
 } from 'react-native';
 import { COLORS } from '../theme';
 
+const BUNDLED_OROVA_LOGO = require('../../assets/orova-logo.png');
+
 interface AnimatedSplashProps {
   logoUrl?: string;
   brandName: string;
@@ -26,40 +28,42 @@ export function AnimatedSplash({
   onFinish,
 }: AnimatedSplashProps) {
   const [minDurationPassed, setMinDurationPassed] = useState(false);
-  const [logoFailed, setLogoFailed] = useState(false);
+  const [remoteLogoFailed, setRemoteLogoFailed] = useState(false);
   const exitStartedRef = useRef(false);
 
   const containerOpacity = useRef(new Animated.Value(1)).current;
   const containerScale = useRef(new Animated.Value(1)).current;
-  const crestScale = useRef(new Animated.Value(0.68)).current;
+  const crestScale = useRef(new Animated.Value(0.72)).current;
   const crestOpacity = useRef(new Animated.Value(0)).current;
-  const haloScale = useRef(new Animated.Value(0.9)).current;
-  const haloOpacity = useRef(new Animated.Value(0.18)).current;
+  const outerRingScale = useRef(new Animated.Value(0.88)).current;
+  const outerRingOpacity = useRef(new Animated.Value(0.28)).current;
+  const innerRingScale = useRef(new Animated.Value(0.95)).current;
+  const innerRingOpacity = useRef(new Animated.Value(0.4)).current;
   const textTranslateY = useRef(new Animated.Value(18)).current;
   const textOpacity = useRef(new Animated.Value(0)).current;
-  const barProgress = useRef(new Animated.Value(0.12)).current;
+  const badgeOpacity = useRef(new Animated.Value(0)).current;
+  const barProgress = useRef(new Animated.Value(0.08)).current;
 
   useEffect(() => {
-    setLogoFailed(false);
+    setRemoteLogoFailed(false);
   }, [logoUrl]);
 
   useEffect(() => {
-    // 1. Entrance spring + brand reveal + loading progress sweep
     Animated.parallel([
       Animated.spring(crestScale, {
         toValue: 1,
         friction: 6,
-        tension: 65,
+        tension: 62,
         useNativeDriver: true,
       }),
       Animated.timing(crestOpacity, {
         toValue: 1,
-        duration: 520,
+        duration: 480,
         easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.sequence([
-        Animated.delay(220),
+        Animated.delay(200),
         Animated.parallel([
           Animated.timing(textTranslateY, {
             toValue: 0,
@@ -75,41 +79,73 @@ export function AnimatedSplash({
           }),
         ]),
       ]),
+      Animated.sequence([
+        Animated.delay(380),
+        Animated.timing(badgeOpacity, {
+          toValue: 1,
+          duration: 420,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]),
       Animated.timing(barProgress, {
         toValue: 1,
-        duration: 1550,
+        duration: 1750,
         easing: Easing.inOut(Easing.cubic),
         useNativeDriver: true,
       }),
     ]).start();
 
-    // 2. Gentle continuous breathing glow halo while loading
     const pulseAnim = Animated.loop(
       Animated.sequence([
         Animated.parallel([
-          Animated.timing(haloScale, {
-            toValue: 1.18,
-            duration: 950,
+          Animated.timing(outerRingScale, {
+            toValue: 1.24,
+            duration: 1050,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
-          Animated.timing(haloOpacity, {
-            toValue: 0.36,
-            duration: 950,
+          Animated.timing(outerRingOpacity, {
+            toValue: 0.08,
+            duration: 1050,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+          Animated.timing(innerRingScale, {
+            toValue: 1.1,
+            duration: 1050,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+          Animated.timing(innerRingOpacity, {
+            toValue: 0.18,
+            duration: 1050,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
         ]),
         Animated.parallel([
-          Animated.timing(haloScale, {
-            toValue: 0.94,
-            duration: 950,
+          Animated.timing(outerRingScale, {
+            toValue: 0.92,
+            duration: 1050,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
-          Animated.timing(haloOpacity, {
-            toValue: 0.14,
-            duration: 950,
+          Animated.timing(outerRingOpacity, {
+            toValue: 0.28,
+            duration: 1050,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+          Animated.timing(innerRingScale, {
+            toValue: 0.96,
+            duration: 1050,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+          Animated.timing(innerRingOpacity, {
+            toValue: 0.36,
+            duration: 1050,
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
@@ -120,13 +156,24 @@ export function AnimatedSplash({
 
     const timer = setTimeout(() => {
       setMinDurationPassed(true);
-    }, 1650);
+    }, 1850);
 
     return () => {
       clearTimeout(timer);
       pulseAnim.stop();
     };
-  }, [barProgress, crestOpacity, crestScale, haloOpacity, haloScale, textOpacity, textTranslateY]);
+  }, [
+    badgeOpacity,
+    barProgress,
+    crestOpacity,
+    crestScale,
+    innerRingOpacity,
+    innerRingScale,
+    outerRingOpacity,
+    outerRingScale,
+    textOpacity,
+    textTranslateY,
+  ]);
 
   useEffect(() => {
     if (!readyToExit || !minDurationPassed || exitStartedRef.current) return;
@@ -135,13 +182,13 @@ export function AnimatedSplash({
     Animated.parallel([
       Animated.timing(containerOpacity, {
         toValue: 0,
-        duration: 340,
+        duration: 360,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
       Animated.timing(containerScale, {
-        toValue: 1.04,
-        duration: 340,
+        toValue: 1.03,
+        duration: 360,
         easing: Easing.in(Easing.cubic),
         useNativeDriver: true,
       }),
@@ -150,13 +197,7 @@ export function AnimatedSplash({
     });
   }, [readyToExit, minDurationPassed, containerOpacity, containerScale, onFinish]);
 
-  const initials = (brandName || 'OR')
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((w) => w[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
+  const logoSource = logoUrl && !remoteLogoFailed ? { uri: logoUrl } : BUNDLED_OROVA_LOGO;
 
   return (
     <Animated.View
@@ -168,41 +209,47 @@ export function AnimatedSplash({
         },
       ]}
     >
-      <StatusBar barStyle="light-content" />
+      <StatusBar barStyle="dark-content" />
+
+      {/* Subtle Burgundy top architectural accent */}
+      <View style={styles.topAccentBar} />
 
       <View style={styles.centerBlock}>
         <View style={styles.crestStage}>
           <Animated.View
             style={[
-              styles.haloRing,
+              styles.outerRing,
               {
-                opacity: haloOpacity,
-                transform: [{ scale: haloScale }],
+                opacity: outerRingOpacity,
+                transform: [{ scale: outerRingScale }],
+              },
+            ]}
+          />
+          <Animated.View
+            style={[
+              styles.innerRing,
+              {
+                opacity: innerRingOpacity,
+                transform: [{ scale: innerRingScale }],
               },
             ]}
           />
 
           <Animated.View
             style={[
-              styles.logoCard,
+              styles.logoMedallion,
               {
                 opacity: crestOpacity,
                 transform: [{ scale: crestScale }],
               },
             ]}
           >
-            {logoUrl && !logoFailed ? (
-              <Image
-                source={{ uri: logoUrl }}
-                style={styles.logoImage}
-                resizeMode="contain"
-                onError={() => setLogoFailed(true)}
-              />
-            ) : (
-              <View style={styles.fallbackCrest}>
-                <Text style={styles.fallbackText}>{initials || 'OR'}</Text>
-              </View>
-            )}
+            <Image
+              source={logoSource}
+              style={styles.logoImage}
+              resizeMode="contain"
+              onError={() => setRemoteLogoFailed(true)}
+            />
           </Animated.View>
         </View>
 
@@ -215,10 +262,15 @@ export function AnimatedSplash({
             },
           ]}
         >
-          <Text style={styles.brandTitle}>{brandName || 'OROVA'}</Text>
+          <Text style={styles.brandTitle}>{(brandName || 'OROVA').toUpperCase()}</Text>
           <Text style={styles.brandSubtitle}>
-            {tagline || 'ADMIN & PRODUCTION OPERATIONS'}
+            {tagline || 'PURE • NATURAL • TRUSTED'}
           </Text>
+        </Animated.View>
+
+        <Animated.View style={[styles.rolePill, { opacity: badgeOpacity }]}>
+          <View style={styles.roleDot} />
+          <Text style={styles.roleText}>ADMIN & OPERATIONS PORTAL</Text>
         </Animated.View>
 
         <View style={styles.progressTrack}>
@@ -233,7 +285,10 @@ export function AnimatedSplash({
         </View>
       </View>
 
-      <Text style={styles.footerTag}>Crafted for OROVA Management</Text>
+      <View style={styles.footerWrap}>
+        <View style={styles.footerRule} />
+        <Text style={styles.footerTag}>OROVA Artisanal Dehydrated Foods</Text>
+      </View>
     </Animated.View>
   );
 }
@@ -241,43 +296,61 @@ export function AnimatedSplash({
 const styles = StyleSheet.create({
   overlay: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: COLORS.burgundy,
+    backgroundColor: COLORS.cream,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 32,
+    paddingHorizontal: 28,
     zIndex: 999,
+  },
+  topAccentBar: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 5,
+    backgroundColor: COLORS.burgundy,
   },
   centerBlock: {
     alignItems: 'center',
     width: '100%',
   },
   crestStage: {
-    width: 170,
-    height: 170,
+    width: 224,
+    height: 224,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 22,
+    marginBottom: 18,
   },
-  haloRing: {
+  outerRing: {
     position: 'absolute',
-    width: 152,
-    height: 152,
-    borderRadius: 42,
-    backgroundColor: COLORS.cream,
+    width: 204,
+    height: 204,
+    borderRadius: 102,
+    borderWidth: 1.5,
+    borderColor: '#B57B56',
+    backgroundColor: 'rgba(181, 123, 86, 0.08)',
   },
-  logoCard: {
-    width: 124,
-    height: 124,
-    borderRadius: 32,
-    backgroundColor: COLORS.cream,
-    borderWidth: 2,
-    borderColor: 'rgba(255,255,255,0.45)',
-    padding: 16,
+  innerRing: {
+    position: 'absolute',
+    width: 178,
+    height: 178,
+    borderRadius: 89,
+    borderWidth: 1.5,
+    borderColor: 'rgba(84, 27, 43, 0.25)',
+  },
+  logoMedallion: {
+    width: 162,
+    height: 162,
+    borderRadius: 81,
+    backgroundColor: COLORS.white,
+    padding: 8,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOpacity: 0.28,
-    shadowRadius: 18,
+    borderWidth: 1,
+    borderColor: COLORS.creamBorder,
+    shadowColor: COLORS.burgundyDark,
+    shadowOpacity: 0.16,
+    shadowRadius: 20,
     shadowOffset: { width: 0, height: 10 },
     elevation: 10,
   },
@@ -285,57 +358,75 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
   },
-  fallbackCrest: {
-    width: '100%',
-    height: '100%',
-    borderRadius: 20,
-    backgroundColor: COLORS.burgundy,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fallbackText: {
-    color: COLORS.cream,
-    fontSize: 34,
-    fontWeight: '900',
-    letterSpacing: 2,
-  },
   brandCopy: {
     alignItems: 'center',
-    marginBottom: 26,
+    marginBottom: 14,
   },
   brandTitle: {
-    color: COLORS.cream,
-    fontSize: 26,
+    color: COLORS.burgundy,
+    fontSize: 28,
     fontWeight: '900',
-    letterSpacing: 3,
+    letterSpacing: 4,
     textAlign: 'center',
   },
   brandSubtitle: {
-    color: 'rgba(245, 239, 229, 0.78)',
+    color: '#7A543E',
     fontSize: 11,
     fontWeight: '700',
-    letterSpacing: 1.8,
+    letterSpacing: 2,
     textTransform: 'uppercase',
-    marginTop: 6,
+    marginTop: 5,
     textAlign: 'center',
   },
+  rolePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: COLORS.burgundy,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 999,
+    marginBottom: 24,
+  },
+  roleDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#E6B89C',
+  },
+  roleText: {
+    color: COLORS.cream,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.4,
+  },
   progressTrack: {
-    width: 150,
+    width: 156,
     height: 4,
     borderRadius: 999,
-    backgroundColor: 'rgba(245, 239, 229, 0.22)',
+    backgroundColor: 'rgba(84, 27, 43, 0.14)',
     overflow: 'hidden',
   },
   progressFill: {
     width: '100%',
     height: '100%',
     borderRadius: 999,
-    backgroundColor: COLORS.cream,
+    backgroundColor: COLORS.burgundy,
+  },
+  footerWrap: {
+    position: 'absolute',
+    bottom: 32,
+    alignItems: 'center',
+    gap: 8,
+  },
+  footerRule: {
+    width: 36,
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: '#C99B7C',
   },
   footerTag: {
-    position: 'absolute',
-    bottom: 34,
-    color: 'rgba(245, 239, 229, 0.58)',
+    color: '#7C6C65',
     fontSize: 11,
     fontWeight: '600',
     letterSpacing: 0.6,

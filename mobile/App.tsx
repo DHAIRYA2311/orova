@@ -24,6 +24,8 @@ import { AnimatedSplash } from './src/components/AnimatedSplash';
 import { COLORS, resolveBrandIdentity } from './src/theme';
 import { api, CachedBrandData, loadCachedBrand, saveCachedBrand } from './src/lib/api';
 
+const BUNDLED_OROVA_LOGO = require('./assets/orova-logo.png');
+
 type TabKey = 'batches' | 'inventory' | 'raw' | 'orders' | 'products';
 
 const queryClient = new QueryClient({
@@ -121,13 +123,10 @@ function AdminPortalShell() {
       {/* Top Branded Header */}
       <View style={styles.header}>
         <View style={styles.brandRow}>
-          {brand.logoUrl ? (
-            <Image source={{ uri: brand.logoUrl }} style={styles.brandLogo} />
-          ) : (
-            <View style={styles.brandBadge}>
-              <Text style={styles.brandBadgeText}>{brand.brandName.slice(0, 2).toUpperCase()}</Text>
-            </View>
-          )}
+          <Image
+            source={brand.logoUrl ? { uri: brand.logoUrl } : BUNDLED_OROVA_LOGO}
+            style={styles.brandLogo}
+          />
           <View style={styles.brandCopy}>
             <Text style={styles.brandTitle} numberOfLines={1}>
               {brand.brandName}
@@ -279,6 +278,10 @@ function RootRouter() {
       if (active && cached) setBrandCache(cached);
     });
 
+    const softCap = setTimeout(() => {
+      if (active) setBrandFetched(true);
+    }, 2200);
+
     if (!isLoading) {
       api
         .get('/api/public/settings', { timeout: 6000 })
@@ -297,6 +300,7 @@ function RootRouter() {
 
     return () => {
       active = false;
+      clearTimeout(softCap);
     };
   }, [isLoading, apiUrl]);
 
@@ -311,7 +315,7 @@ function RootRouter() {
           logoUrl={splashBrand.logoUrl}
           brandName={splashBrand.brandName}
           tagline={brandCache?.brand_tagline}
-          readyToExit={!isLoading && (brandFetched || Boolean(splashBrand.logoUrl))}
+          readyToExit={!isLoading && brandFetched}
           onFinish={() => setSplashDone(true)}
         />
       ) : null}
@@ -334,7 +338,7 @@ export default function App() {
 const styles = StyleSheet.create({
   rootWrap: {
     flex: 1,
-    backgroundColor: COLORS.burgundy,
+    backgroundColor: COLORS.cream,
   },
   container: {
     flex: 1,
