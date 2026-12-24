@@ -166,27 +166,31 @@ class PublicReviewController extends Controller
      */
     public function featured(): JsonResponse
     {
-        $reviews = Review::with(['product:id,name,slug,primary_image'])
-            ->where('status', 'approved')
-            ->where('is_featured', true)
-            ->orderBy('created_at', 'desc')
-            ->limit(10)
-            ->get();
-
-        // If no featured reviews yet, grab the highest rated approved reviews
-        if ($reviews->isEmpty()) {
-            $reviews = Review::with(['product:id,name,slug,primary_image'])
+        $reviews = \Illuminate\Support\Facades\Cache::store('file')->remember('orova_featured_reviews', 600, function () {
+            $list = Review::with(['product:id,name,slug,primary_image'])
                 ->where('status', 'approved')
-                ->where('rating', '>=', 4)
+                ->where('is_featured', true)
                 ->orderBy('created_at', 'desc')
-                ->limit(6)
+                ->limit(10)
                 ->get();
-        }
+
+            // If no featured reviews yet, grab the highest rated approved reviews
+            if ($list->isEmpty()) {
+                $list = Review::with(['product:id,name,slug,primary_image'])
+                    ->where('status', 'approved')
+                    ->where('rating', '>=', 4)
+                    ->orderBy('created_at', 'desc')
+                    ->limit(6)
+                    ->get();
+            }
+
+            return $list;
+        });
 
         return response()->json([
             'success' => true,
             'data' => $reviews,
-        ]);
+        ])->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /**

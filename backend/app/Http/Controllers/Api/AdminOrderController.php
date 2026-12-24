@@ -63,25 +63,41 @@ class AdminOrderController extends Controller
 
         $orders = $query->orderBy('id', 'desc')->paginate($perPage);
 
-        // Overall Lifecycle Metrics for Top Tab Badges & Quick Stats
-        $today = now()->startOfDay();
+        // Overall Lifecycle Metrics in a single aggregate SQL round-trip
+        $todayStr = now()->startOfDay()->format('Y-m-d H:i:s');
+        $agg = DB::table('orders')
+            ->selectRaw("
+                COUNT(*) as total_orders,
+                SUM(CASE WHEN status = 'pending_verification' THEN 1 ELSE 0 END) as pending_verification,
+                SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END) as confirmed,
+                SUM(CASE WHEN status = 'packed' THEN 1 ELSE 0 END) as packed,
+                SUM(CASE WHEN status = 'shipped' THEN 1 ELSE 0 END) as shipped,
+                SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) as delivered,
+                SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled,
+                SUM(CASE WHEN status = 'returned' THEN 1 ELSE 0 END) as returned,
+                SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) as today_orders_count,
+                COALESCE(SUM(CASE WHEN created_at >= ? AND status NOT IN ('cancelled', 'returned') THEN total_amount ELSE 0 END), 0) as today_sales_value,
+                SUM(CASE WHEN source = 'web_store' THEN 1 ELSE 0 END) as src_web_store,
+                SUM(CASE WHEN source = 'flipkart' THEN 1 ELSE 0 END) as src_flipkart,
+                SUM(CASE WHEN source IN ('b2b_manual', 'phone', 'whatsapp') THEN 1 ELSE 0 END) as src_b2b_manual
+            ", [$todayStr, $todayStr])
+            ->first();
+
         $metrics = [
-            'total_orders' => Order::count(),
-            'pending_verification' => Order::where('status', 'pending_verification')->count(),
-            'confirmed' => Order::where('status', 'confirmed')->count(),
-            'packed' => Order::where('status', 'packed')->count(),
-            'shipped' => Order::where('status', 'shipped')->count(),
-            'delivered' => Order::where('status', 'delivered')->count(),
-            'cancelled' => Order::where('status', 'cancelled')->count(),
-            'returned' => Order::where('status', 'returned')->count(),
-            'today_orders_count' => Order::where('created_at', '>=', $today)->count(),
-            'today_sales_value' => Order::where('created_at', '>=', $today)
-                ->whereNotIn('status', ['cancelled', 'returned'])
-                ->sum('total_amount'),
+            'total_orders' => (int) ($agg->total_orders ?? 0),
+            'pending_verification' => (int) ($agg->pending_verification ?? 0),
+            'confirmed' => (int) ($agg->confirmed ?? 0),
+            'packed' => (int) ($agg->packed ?? 0),
+            'shipped' => (int) ($agg->shipped ?? 0),
+            'delivered' => (int) ($agg->delivered ?? 0),
+            'cancelled' => (int) ($agg->cancelled ?? 0),
+            'returned' => (int) ($agg->returned ?? 0),
+            'today_orders_count' => (int) ($agg->today_orders_count ?? 0),
+            'today_sales_value' => (float) ($agg->today_sales_value ?? 0),
             'channel_counts' => [
-                'web_store' => Order::where('source', 'web_store')->count(),
-                'flipkart' => Order::where('source', 'flipkart')->count(),
-                'b2b_manual' => Order::whereIn('source', ['b2b_manual', 'phone', 'whatsapp'])->count(),
+                'web_store' => (int) ($agg->src_web_store ?? 0),
+                'flipkart' => (int) ($agg->src_flipkart ?? 0),
+                'b2b_manual' => (int) ($agg->src_b2b_manual ?? 0),
             ],
         ];
 

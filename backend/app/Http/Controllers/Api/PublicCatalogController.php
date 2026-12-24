@@ -35,7 +35,7 @@ class PublicCatalogController extends Controller
     public function categories()
     {
         $ver = self::getCacheVersion();
-        $categories = Cache::store('file')->remember("orova_catalog_categories_v{$ver}", 180, function () {
+        $categories = Cache::store('file')->remember("orova_catalog_categories_v{$ver}", 1800, function () {
             return Category::where('is_active', true)
                 ->withCount(['products' => function ($q) {
                     $q->where('status', 'published');
@@ -45,7 +45,7 @@ class PublicCatalogController extends Controller
         });
 
         return response()->json($categories)
-            ->header('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /**
@@ -54,7 +54,7 @@ class PublicCatalogController extends Controller
     public function collections()
     {
         $ver = self::getCacheVersion();
-        $collections = Cache::store('file')->remember("orova_catalog_collections_v{$ver}", 180, function () {
+        $collections = Cache::store('file')->remember("orova_catalog_collections_v{$ver}", 1800, function () {
             return Collection::where('is_active', true)
                 ->withCount(['products' => function ($q) {
                     $q->where('status', 'published');
@@ -63,7 +63,7 @@ class PublicCatalogController extends Controller
         });
 
         return response()->json($collections)
-            ->header('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /**
@@ -71,17 +71,21 @@ class PublicCatalogController extends Controller
      */
     public function collection(string $slug)
     {
-        $collection = Collection::where('slug', $slug)
-            ->where('is_active', true)
-            ->with(['products' => function ($q) {
-                $q->where('status', 'published')
-                    ->with(['category', 'variants' => function ($v) {
-                        $v->where('is_active', true);
-                    }]);
-            }])
-            ->firstOrFail();
+        $ver = self::getCacheVersion();
+        $collection = Cache::store('file')->remember("orova_catalog_collection_v{$ver}_" . md5($slug), 1800, function () use ($slug) {
+            return Collection::where('slug', $slug)
+                ->where('is_active', true)
+                ->with(['products' => function ($q) {
+                    $q->where('status', 'published')
+                        ->with(['category', 'variants' => function ($v) {
+                            $v->where('is_active', true);
+                        }]);
+                }])
+                ->firstOrFail();
+        });
 
-        return response()->json($collection);
+        return response()->json($collection)
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /**
@@ -163,12 +167,12 @@ class PublicCatalogController extends Controller
             'page' => $request->integer('page', 1),
         ]));
 
-        $result = Cache::store('file')->remember($cacheKey, 120, function () use ($query, $perPage) {
+        $result = Cache::store('file')->remember($cacheKey, 1800, function () use ($query, $perPage) {
             return $query->paginate($perPage);
         });
 
         return response()->json($result)
-            ->header('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /**
@@ -177,7 +181,7 @@ class PublicCatalogController extends Controller
     public function product(string $slug)
     {
         $ver = self::getCacheVersion();
-        $product = Cache::store('file')->remember("orova_catalog_product_v{$ver}_" . md5($slug), 180, function () use ($slug) {
+        $product = Cache::store('file')->remember("orova_catalog_product_v{$ver}_" . md5($slug), 1800, function () use ($slug) {
             return Product::where('slug', $slug)
                 ->where('status', 'published')
                 ->with([
@@ -191,6 +195,6 @@ class PublicCatalogController extends Controller
         });
 
         return response()->json($product)
-            ->header('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+            ->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 }

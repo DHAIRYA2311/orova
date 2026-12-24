@@ -7,6 +7,8 @@ use App\Models\Category;
 use App\Models\Collection;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Models\Review;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -30,5 +32,14 @@ class AppServiceProvider extends ServiceProvider
             $model::saved($flushCatalog);
             $model::deleted($flushCatalog);
         }
+
+        $flushReviews = function () {
+            try {
+                Cache::store('file')->forget('orova_featured_reviews');
+            } catch (\Throwable $e) {
+            }
+        };
+        Review::saved($flushReviews);
+        Review::deleted($flushReviews);
     }
 }

@@ -42,6 +42,7 @@ class Setting extends Model
         static::$memoizedAll = null;
         try {
             Cache::store('file')->forget('orova_settings_kv');
+            Cache::store('file')->forget('orova_public_settings_payload');
         } catch (\Throwable $e) {
         }
     }

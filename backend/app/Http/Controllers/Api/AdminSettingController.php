@@ -156,60 +156,64 @@ class AdminSettingController extends Controller
      */
     public function publicSettings()
     {
-        $all = Setting::getAllKeyValue();
-        $profile = Setting::getBrandProfile($all);
+        $payload = \Illuminate\Support\Facades\Cache::store('file')->remember('orova_public_settings_payload', 1800, function () {
+            $all = Setting::getAllKeyValue();
+            $profile = Setting::getBrandProfile($all);
+
+            return [
+                // Identity
+                'brand_name' => $profile['brand_name'],
+                'legal_name' => $profile['legal_name'],
+                'brand_tagline' => $profile['brand_tagline'],
+                'logo_url' => $profile['logo_url'],
+                'support_email' => $profile['support_email'],
+                'accounts_email' => $profile['accounts_email'],
+                'support_phone' => $profile['support_phone'],
+                'whatsapp_number' => $profile['whatsapp_number'],
+                'bank_upi_id' => $profile['bank_upi_id'],
+
+                // Compliance & Tax
+                'fssai_license_number' => $profile['fssai_license_number'],
+                'gstin' => $profile['gstin'],
+                'default_hsn' => $all['default_hsn'] ?? '',
+                'default_gst_rate' => $all['default_gst_rate'] ?? 5.0,
+
+                // Announcement & Maintenance
+                'is_announcement_enabled' => (bool) ($all['is_announcement_enabled'] ?? true),
+                'announcement_text' => $all['announcement_text'] ?? '',
+                'announcement_bg_color' => $all['announcement_bg_color'] ?? 'bg-forest',
+                'announcement_text_color' => $all['announcement_text_color'] ?? 'text-primary-foreground',
+                'announcement_link' => $all['announcement_link'] ?? '/shop',
+
+                // Coming Soon & Maintenance
+                'is_coming_soon' => (bool) ($all['is_coming_soon'] ?? false),
+                'coming_soon_note' => $all['coming_soon_note'] ?? '',
+                'maintenance_mode' => (bool) ($all['maintenance_mode'] ?? false),
+                'maintenance_title' => $all['maintenance_title'] ?? 'Scheduled Maintenance',
+                'maintenance_message' => $all['maintenance_message'] ?? 'Our store is briefly offline for updates.',
+
+                // Order thresholds & Payment
+                'min_order_value' => (float) ($all['min_order_value'] ?? 199),
+                'enable_cod' => filter_var($all['enable_cod'] ?? false, FILTER_VALIDATE_BOOLEAN),
+                'cod_fee' => (float) ($all['cod_fee'] ?? 49),
+                'free_shipping_threshold' => (float) ($all['free_shipping_threshold'] ?? 499),
+                'checkout_booking_paused' => filter_var($all['checkout_booking_paused'] ?? false, FILTER_VALIDATE_BOOLEAN),
+                'checkout_paused_message' => $all['checkout_paused_message'] ?? '',
+                'static_qr_url' => $all['static_qr_url'] ?? '',
+
+                // Facility address
+                'facility_address' => $profile['facility_address'],
+                'city' => $profile['city'],
+                'state' => $profile['state'],
+                'state_code' => $profile['state_code'],
+                'pincode' => $profile['pincode'],
+                'country' => $profile['country'],
+                'full_address' => $profile['full_address'],
+            ];
+        });
 
         // Return storefront-safe configured settings without inventing static dummy contact strings
-        return response()->json([
-            // Identity
-            'brand_name' => $profile['brand_name'],
-            'legal_name' => $profile['legal_name'],
-            'brand_tagline' => $profile['brand_tagline'],
-            'logo_url' => $profile['logo_url'],
-            'support_email' => $profile['support_email'],
-            'accounts_email' => $profile['accounts_email'],
-            'support_phone' => $profile['support_phone'],
-            'whatsapp_number' => $profile['whatsapp_number'],
-            'bank_upi_id' => $profile['bank_upi_id'],
-
-            // Compliance & Tax
-            'fssai_license_number' => $profile['fssai_license_number'],
-            'gstin' => $profile['gstin'],
-            'default_hsn' => $all['default_hsn'] ?? '',
-            'default_gst_rate' => $all['default_gst_rate'] ?? 5.0,
-
-            // Announcement & Maintenance
-            'is_announcement_enabled' => (bool) ($all['is_announcement_enabled'] ?? true),
-            'announcement_text' => $all['announcement_text'] ?? '',
-            'announcement_bg_color' => $all['announcement_bg_color'] ?? 'bg-forest',
-            'announcement_text_color' => $all['announcement_text_color'] ?? 'text-primary-foreground',
-            'announcement_link' => $all['announcement_link'] ?? '/shop',
-
-            // Coming Soon & Maintenance
-            'is_coming_soon' => (bool) ($all['is_coming_soon'] ?? false),
-            'coming_soon_note' => $all['coming_soon_note'] ?? '',
-            'maintenance_mode' => (bool) ($all['maintenance_mode'] ?? false),
-            'maintenance_title' => $all['maintenance_title'] ?? 'Scheduled Maintenance',
-            'maintenance_message' => $all['maintenance_message'] ?? 'Our store is briefly offline for updates.',
-
-            // Order thresholds & Payment
-            'min_order_value' => (float) ($all['min_order_value'] ?? 199),
-            'enable_cod' => filter_var($all['enable_cod'] ?? false, FILTER_VALIDATE_BOOLEAN),
-            'cod_fee' => (float) ($all['cod_fee'] ?? 49),
-            'free_shipping_threshold' => (float) ($all['free_shipping_threshold'] ?? 499),
-            'checkout_booking_paused' => filter_var($all['checkout_booking_paused'] ?? false, FILTER_VALIDATE_BOOLEAN),
-            'checkout_paused_message' => $all['checkout_paused_message'] ?? '',
-            'static_qr_url' => $all['static_qr_url'] ?? '',
-
-            // Facility address
-            'facility_address' => $profile['facility_address'],
-            'city' => $profile['city'],
-            'state' => $profile['state'],
-            'state_code' => $profile['state_code'],
-            'pincode' => $profile['pincode'],
-            'country' => $profile['country'],
-            'full_address' => $profile['full_address'],
-        ])->header('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+        return response()->json($payload)->header('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     }
 
     /**
