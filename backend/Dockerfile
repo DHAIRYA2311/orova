@@ -33,18 +33,21 @@ COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 COPY . .
 
 RUN composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist \
-    && mkdir -p storage/framework/cache storage/framework/sessions storage/framework/views storage/logs storage/app/public \
+    && mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs storage/app/public \
     && chown -R www-data:www-data storage bootstrap/cache \
     && chmod -R 775 storage bootstrap/cache
 
-# Render dynamically injects $PORT; sync Apache Listen port, link storage, cache config, run migrations & start
+# Render dynamically injects $PORT; sync Apache Listen port, link storage, cache config, run migrations, fix permissions & start
 CMD sh -c ' \
   sed -i "s/Listen 80/Listen ${PORT:-8080}/" /etc/apache2/ports.conf && \
   sed -i "s/:80>/:${PORT:-8080}>/" /etc/apache2/sites-available/000-default.conf && \
+  mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs storage/app/public && \
   php artisan storage:link --force || true && \
   php artisan migrate --force && \
   php artisan config:cache && \
   php artisan route:cache && \
   php artisan view:cache && \
+  chown -R www-data:www-data storage bootstrap/cache && \
+  chmod -R 775 storage bootstrap/cache && \
   apache2-foreground \
 '

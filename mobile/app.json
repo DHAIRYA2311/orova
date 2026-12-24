@@ -6,19 +6,17 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#F5EFE5"
-    },
     "ios": {
       "supportsTablet": true,
+      "bundleIdentifier": "com.orova.admin",
       "infoPlist": {
         "NSCameraUsageDescription": "OROVA Admin uses the camera to capture product photos and scan pouch barcodes or batch/order QR codes.",
         "NSPhotoLibraryUsageDescription": "OROVA Admin accesses your photo library to upload product photos."
       }
     },
     "android": {
+      "package": "com.orova.admin",
+      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#F5EFE5",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -36,6 +34,14 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F5EFE5",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 220
+        }
+      ],
       "expo-secure-store",
       "expo-sharing",
       [
@@ -50,7 +56,8 @@
           "photosPermission": "Allow OROVA Admin to upload product images from your gallery.",
           "cameraPermission": "Allow OROVA Admin to capture product photos."
         }
-      ]
+      ],
+      "expo-font"
     ]
   }
 }

@@ -12,6 +12,7 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
+import * as SplashScreen from 'expo-splash-screen';
 import { AuthProvider, useAuth } from './src/contexts/AuthContext';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { BatchesScreen } from './src/screens/BatchesScreen';
@@ -25,6 +26,8 @@ import { COLORS, resolveBrandIdentity } from './src/theme';
 import { api, CachedBrandData, loadCachedBrand, saveCachedBrand } from './src/lib/api';
 
 const BUNDLED_OROVA_LOGO = require('./assets/orova-logo.png');
+
+SplashScreen.preventAutoHideAsync().catch(() => {});
 
 type TabKey = 'batches' | 'inventory' | 'raw' | 'orders' | 'products';
 
@@ -270,6 +273,10 @@ function RootRouter() {
   const [splashDone, setSplashDone] = useState(false);
   const [brandCache, setBrandCache] = useState<CachedBrandData | null>(null);
   const [brandFetched, setBrandFetched] = useState(false);
+
+  useEffect(() => {
+    SplashScreen.hideAsync().catch(() => {});
+  }, []);
 
   useEffect(() => {
     let active = true;
