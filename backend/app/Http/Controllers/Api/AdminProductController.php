@@ -3,9 +3,12 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\InventoryMovement;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Services\InventoryLedgerService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 class AdminProductController extends Controller
@@ -304,16 +307,18 @@ class AdminProductController extends Controller
         $validated = $request->validate([
             'stock_quantity' => 'required|integer|min:0',
             'low_stock_threshold' => 'nullable|integer|min:0',
+            'notes' => 'nullable|string|max:300',
         ]);
 
         $variant = ProductVariant::findOrFail($variantId);
-        $updateData = ['stock_quantity' => (int) $validated['stock_quantity']];
 
         if (array_key_exists('low_stock_threshold', $validated) && $validated['low_stock_threshold'] !== null) {
-            $updateData['low_stock_threshold'] = (int) $validated['low_stock_threshold'];
+            $variant->low_stock_threshold = (int) $validated['low_stock_threshold'];
         }
 
-        $variant->update($updateData);
+        InventoryLedgerService::setStock($variant, (int) $validated['stock_quantity'], 'manual_adjustment', [
+            'notes' => $validated['notes'] ?? null,
+        ]);
 
         return response()->json([
             'message' => 'Stock updated successfully',
@@ -475,6 +480,13 @@ class AdminProductController extends Controller
             ];
         });
 
+        $returnedRestocked = 0;
+        $returnedDamaged = 0;
+        if (Schema::hasTable('inventory_movements')) {
+            $returnedRestocked = (int) InventoryMovement::where('movement_type', 'order_return_restock')->sum('quantity_change');
+            $returnedDamaged = (int) InventoryMovement::where('movement_type', 'order_return_damaged')->sum('damaged_quantity');
+        }
+
         return response()->json([
             'success' => true,
             'summary' => [
@@ -487,8 +499,61 @@ class AdminProductController extends Controller
                 'low_stock_skus' => $lowStockCount,
                 'out_of_stock_skus' => $outOfStockCount,
                 'expiring_soon_products' => $expiringSoonCount,
+                'returned_restocked_pouches' => $returnedRestocked,
+                'returned_damaged_pouches' => $returnedDamaged,
             ],
             'products' => $items,
+        ]);
+    }
+
+    /**
+     * Paginated Inventory Stock Movement Ledger (restocks, damaged write-offs, sales deductions, manual adjustments, batch packs).
+     */
+    public function inventoryMovements(Request $request)
+    {
+        if (! Schema::hasTable('inventory_movements')) {
+            return response()->json([
+                'movements' => [],
+                'summary' => ['total_restocked' => 0, 'total_damaged' => 0],
+            ]);
+        }
+
+        $query = InventoryMovement::with([
+            'product:id,name,product_code',
+            'variant:id,product_id,name,sku,weight_grams',
+            'user:id,name',
+        ])->orderBy('id', 'desc');
+
+        if ($type = $request->query('movement_type')) {
+            if ($type !== 'all') {
+                $query->where('movement_type', $type);
+            }
+        }
+        if ($variantId = $request->query('variant_id')) {
+            $query->where('product_variant_id', (int) $variantId);
+        }
+        if ($productId = $request->query('product_id')) {
+            $query->where('product_id', (int) $productId);
+        }
+        if ($search = trim((string) $request->query('search', ''))) {
+            $query->where(function ($q) use ($search) {
+                $q->where('reference_label', 'like', "%{$search}%")
+                  ->orWhere('notes', 'like', "%{$search}%")
+                  ->orWhereHas('variant', fn ($vq) => $vq->where('sku', 'like', "%{$search}%")->orWhere('name', 'like', "%{$search}%"))
+                  ->orWhereHas('product', fn ($pq) => $pq->where('name', 'like', "%{$search}%"));
+            });
+        }
+
+        $perPage = min(100, max(10, $request->integer('per_page', 40)));
+        $movements = $query->paginate($perPage);
+
+        return response()->json([
+            'movements' => $movements,
+            'summary' => [
+                'total_restocked' => (int) InventoryMovement::where('movement_type', 'order_return_restock')->sum('quantity_change'),
+                'total_damaged' => (int) InventoryMovement::where('movement_type', 'order_return_damaged')->sum('damaged_quantity'),
+                'total_cancelled_restocked' => (int) InventoryMovement::where('movement_type', 'order_cancelled')->sum('quantity_change'),
+            ],
         ]);
     }
 

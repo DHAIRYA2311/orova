@@ -22,6 +22,8 @@ import {
   Info,
   X,
   Loader2,
+  History,
+  RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { CustomSelect } from '@/components/CustomSelect';
@@ -86,6 +88,9 @@ function getFallbackImage(product: ProductInventoryCard): string {
 function InventoryOverviewPage() {
   const queryClient = useQueryClient();
   const [showStats, setShowStats] = useState(true);
+  const [viewMode, setViewMode] = useState<'cards' | 'ledger'>('cards');
+  const [movementTypeFilter, setMovementTypeFilter] = useState('all');
+  const [movementSearch, setMovementSearch] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [healthFilter, setHealthFilter] = useState<'all' | 'in_stock' | 'low_stock' | 'out_of_stock' | 'expiring'>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -97,6 +102,7 @@ function InventoryOverviewPage() {
   } | null>(null);
   const [modalStockQty, setModalStockQty] = useState('');
   const [modalLowThreshold, setModalLowThreshold] = useState('');
+  const [modalAdjustNotes, setModalAdjustNotes] = useState('');
   const [updatingVariantId, setUpdatingVariantId] = useState<number | null>(null);
 
   const { data, isLoading, isFetching, refetch } = useQuery({
@@ -106,6 +112,22 @@ function InventoryOverviewPage() {
       return res.data;
     },
   });
+
+  const { data: movementsData, isLoading: loadingMovements, refetch: refetchMovements } = useQuery({
+    queryKey: ['admin-inventory-movements', movementTypeFilter, movementSearch],
+    queryFn: async () => {
+      const res = await axios.get('/api/admin/inventory/movements', {
+        params: {
+          movement_type: movementTypeFilter,
+          search: movementSearch.trim() || undefined,
+          per_page: 50,
+        },
+      });
+      return res.data;
+    },
+    enabled: viewMode === 'ledger',
+  });
+  const movementRows: any[] = movementsData?.movements?.data || movementsData?.movements || [];
 
   const products: ProductInventoryCard[] = data?.products || [];
   const summary = data?.summary || {
@@ -118,6 +140,8 @@ function InventoryOverviewPage() {
     low_stock_skus: 0,
     out_of_stock_skus: 0,
     expiring_soon_products: 0,
+    returned_restocked_pouches: 0,
+    returned_damaged_pouches: 0,
   };
 
   const categories = useMemo(() => {
@@ -157,20 +181,23 @@ function InventoryOverviewPage() {
   }, [products, searchQuery, healthFilter, categoryFilter]);
 
   const updateStockMutation = useMutation({
-    mutationFn: async (payload: { variantId: number; stock_quantity: number; low_stock_threshold?: number }) => {
+    mutationFn: async (payload: { variantId: number; stock_quantity: number; low_stock_threshold?: number; notes?: string }) => {
       setUpdatingVariantId(payload.variantId);
       const res = await axios.patch(`/api/admin/variants/${payload.variantId}/stock`, {
         stock_quantity: payload.stock_quantity,
         low_stock_threshold: payload.low_stock_threshold,
+        notes: payload.notes,
       });
       return res.data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin-inventory-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-inventory-movements'] });
       queryClient.invalidateQueries({ queryKey: ['admin-products'] });
       queryClient.invalidateQueries({ queryKey: ['admin-dashboard-metrics'] });
       toast.success('Shelf stock updated');
       setAdjustModal(null);
+      setModalAdjustNotes('');
     },
     onError: (err: any) => {
       toast.error(err.response?.data?.message || 'Failed to update stock');
@@ -186,6 +213,7 @@ function InventoryOverviewPage() {
     updateStockMutation.mutate({
       variantId: variant.id,
       stock_quantity: nextQty,
+      notes: `Quick adjustment (${delta > 0 ? `+${delta}` : delta} pcs) from Inventory card`,
     });
   };
 
@@ -193,6 +221,7 @@ function InventoryOverviewPage() {
     setAdjustModal({ product, variant });
     setModalStockQty(String(variant.stock_quantity));
     setModalLowThreshold(String(variant.low_stock_threshold));
+    setModalAdjustNotes('');
   };
 
   const handleSaveModal = (e: React.FormEvent) => {
@@ -204,6 +233,7 @@ function InventoryOverviewPage() {
       variantId: adjustModal.variant.id,
       stock_quantity: qty,
       low_stock_threshold: threshold,
+      notes: modalAdjustNotes.trim() || undefined,
     });
   };
 
@@ -267,8 +297,31 @@ function InventoryOverviewPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1 rounded-xl bg-gray-100 p-1">
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                viewMode === 'cards' ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <Boxes className="w-3.5 h-3.5" />
+              <span>Shelf Cards</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('ledger')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                viewMode === 'ledger' ? 'bg-black text-white shadow-2xs' : 'text-gray-600 hover:text-gray-900'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Stock Ledger</span>
+            </button>
+          </div>
+
           <button
-            onClick={() => refetch()}
+            onClick={() => (viewMode === 'ledger' ? refetchMovements() : refetch())}
             disabled={isFetching}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-gray-200 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 shadow-2xs transition-colors"
           >
@@ -365,7 +418,9 @@ function InventoryOverviewPage() {
               {String(summary.out_of_stock_skus || 0).padStart(2, '0')} SKUs
             </div>
             <p className="text-[11px] text-gray-500 font-medium mt-1.5">
-              {summary.expiring_soon_products > 0
+              {Number(summary.returned_restocked_pouches || 0) > 0 || Number(summary.returned_damaged_pouches || 0) > 0
+                ? `Returns: +${summary.returned_restocked_pouches || 0} restocked • ${summary.returned_damaged_pouches || 0} damaged`
+                : summary.expiring_soon_products > 0
                 ? `${summary.expiring_soon_products} product batch expiring soon`
                 : 'Needs batch packaging or restock'}
             </p>
@@ -373,6 +428,130 @@ function InventoryOverviewPage() {
         </div>
       )}
 
+      {viewMode === 'ledger' ? (
+        <div className="bg-white rounded-2xl border border-gray-200/80 shadow-2xs overflow-hidden">
+          <div className="p-4 border-b border-gray-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'all', label: 'All Movements' },
+                { id: 'order_return_restock', label: 'Return Restocked' },
+                { id: 'order_return_damaged', label: 'Damaged Write-Off' },
+                { id: 'order_confirmed', label: 'Order Deducted' },
+                { id: 'order_cancelled', label: 'Order Cancelled' },
+                { id: 'batch_packaging', label: 'Batch Packed' },
+                { id: 'manual_adjustment', label: 'Manual Audit' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setMovementTypeFilter(m.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                    movementTypeFilter === m.id
+                      ? 'bg-[#541B2B] text-white'
+                      : 'bg-gray-50 text-gray-600 hover:bg-gray-100 border border-gray-200/70'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={movementSearch}
+                onChange={(e) => setMovementSearch(e.target.value)}
+                placeholder="Search order #, SKU, note..."
+                className="pl-8 pr-4 py-2 rounded-xl border border-gray-200 bg-white text-xs w-64 focus:outline-none focus:border-black"
+              />
+            </div>
+          </div>
+
+          {loadingMovements ? (
+            <div className="py-16 flex flex-col items-center justify-center text-gray-400 gap-2">
+              <Loader2 className="w-6 h-6 animate-spin text-[#541B2B]" />
+              <span className="text-xs">Loading stock movement ledger...</span>
+            </div>
+          ) : movementRows.length === 0 ? (
+            <div className="py-16 text-center space-y-2">
+              <RotateCcw className="w-8 h-8 text-gray-300 mx-auto" />
+              <p className="text-sm font-bold text-gray-800">No Stock Movements Recorded Yet</p>
+              <p className="text-xs text-gray-500">Order confirmations, cancellations, returns, batch packing, and stock edits appear here automatically.</p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-gray-50/80 border-b border-gray-100 text-[11px] uppercase tracking-wider text-gray-500">
+                    <th className="py-3 px-5">Product / SKU</th>
+                    <th className="py-3 px-4">Type</th>
+                    <th className="py-3 px-4 text-center">Shelf Delta</th>
+                    <th className="py-3 px-4 text-center">Before → After</th>
+                    <th className="py-3 px-4">Reference &amp; Notes</th>
+                    <th className="py-3 px-5 text-right">By / Time</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {movementRows.map((mv: any) => {
+                    const delta = Number(mv.quantity_change || 0);
+                    const dmg = Number(mv.damaged_quantity || 0);
+                    return (
+                      <tr key={mv.id} className="hover:bg-gray-50/60">
+                        <td className="py-3 px-5">
+                          <p className="font-bold text-gray-900">{mv.product?.name || 'Product'}</p>
+                          <p className="text-[11px] font-mono text-gray-500">
+                            {mv.variant?.name} ({mv.variant?.sku})
+                          </p>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex px-2.5 py-1 rounded-full text-[10px] font-bold uppercase ${
+                              mv.movement_type === 'order_return_restock'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : mv.movement_type === 'order_return_damaged'
+                                ? 'bg-rose-100 text-rose-800'
+                                : mv.movement_type === 'batch_packaging'
+                                ? 'bg-orange-100 text-orange-800'
+                                : mv.movement_type === 'order_cancelled'
+                                ? 'bg-blue-100 text-blue-800'
+                                : 'bg-gray-100 text-gray-700'
+                            }`}
+                          >
+                            {String(mv.movement_type || '').replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono font-bold">
+                          {dmg > 0 ? (
+                            <span className="text-rose-700">{dmg} damaged</span>
+                          ) : (
+                            <span className={delta > 0 ? 'text-emerald-700' : delta < 0 ? 'text-amber-700' : 'text-gray-500'}>
+                              {delta > 0 ? `+${delta}` : delta} pcs
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-center font-mono text-gray-700">
+                          {mv.balance_before} → <strong>{mv.balance_after}</strong>
+                        </td>
+                        <td className="py-3 px-4 max-w-xs">
+                          {mv.reference_label && (
+                            <span className="font-mono font-bold text-[#541B2B] block text-[11px]">{mv.reference_label}</span>
+                          )}
+                          <span className="text-gray-600 line-clamp-2">{mv.notes || '—'}</span>
+                        </td>
+                        <td className="py-3 px-5 text-right text-[11px] text-gray-500">
+                          <span className="block font-semibold text-gray-700">{mv.user?.name || 'System'}</span>
+                          <span>{new Date(mv.created_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })}</span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+      <>
       {/* Filter & Search Toolbar */}
       <div className="bg-white rounded-2xl border border-gray-200/80 p-3.5 shadow-2xs flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -720,6 +899,8 @@ function InventoryOverviewPage() {
           })}
         </div>
       )}
+      </>
+      )}
 
       {/* Adjust Stock Modal */}
       {adjustModal && (
@@ -790,6 +971,19 @@ function InventoryOverviewPage() {
                 <p className="text-[11px] text-gray-400 mt-1">
                   Card &amp; SKU will highlight amber when stock falls at or below this quantity.
                 </p>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-gray-700 block mb-1.5">
+                  Audit / Adjustment Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={modalAdjustNotes}
+                  onChange={(e) => setModalAdjustNotes(e.target.value)}
+                  placeholder="e.g., Physical count reconciliation or damaged shelf pouch"
+                  className="w-full px-3.5 py-2 rounded-xl border border-gray-200 text-xs focus:outline-none focus:border-black"
+                />
               </div>
 
               <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-gray-100">

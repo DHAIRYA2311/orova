@@ -24,6 +24,9 @@ class OrderItem extends Model
         'tax_rate',
         'tax_amount',
         'total_price',
+        'returned_restock_quantity',
+        'returned_damaged_quantity',
+        'return_condition_notes',
     ];
 
     protected $casts = [
@@ -33,6 +36,8 @@ class OrderItem extends Model
         'total_price' => 'decimal:2',
         'weight_grams' => 'integer',
         'quantity' => 'integer',
+        'returned_restock_quantity' => 'integer',
+        'returned_damaged_quantity' => 'integer',
     ];
 
     public function order(): BelongsTo

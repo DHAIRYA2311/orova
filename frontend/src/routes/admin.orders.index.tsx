@@ -43,7 +43,7 @@ export const Route = createFileRoute('/admin/orders/')({
   component: AdminOrdersPage,
 });
 
-type OrderStatus = 'all' | 'pending_verification' | 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'cancelled';
+type OrderStatus = 'all' | 'pending_verification' | 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'returned' | 'cancelled';
 
 function AdminOrdersPage() {
   const queryClient = useQueryClient();
@@ -142,6 +142,7 @@ function AdminOrdersPage() {
     packed: 0,
     shipped: 0,
     delivered: 0,
+    returned: 0,
     cancelled: 0,
     today_orders_count: 0,
     today_sales_value: 0,
@@ -352,6 +353,7 @@ function AdminOrdersPage() {
             { id: 'packed', label: 'Packed', count: metrics.packed },
             { id: 'shipped', label: 'Shipped', count: metrics.shipped },
             { id: 'delivered', label: 'Delivered', count: metrics.delivered },
+            { id: 'returned', label: 'Returned', count: metrics.returned || 0 },
             { id: 'cancelled', label: 'Cancelled', count: metrics.cancelled },
           ].map((tab) => {
             const isActive = activeTab === tab.id;
@@ -597,6 +599,8 @@ function AdminOrdersPage() {
                             ? 'bg-indigo-100 text-indigo-900 border border-indigo-200'
                             : o.status === 'delivered'
                             ? 'bg-emerald-100 text-emerald-900 border border-emerald-200'
+                            : o.status === 'returned'
+                            ? 'bg-orange-100 text-orange-900 border border-orange-200'
                             : 'bg-rose-100 text-rose-900'
                         }`}>
                           <span className={`w-1.5 h-1.5 rounded-full ${
@@ -604,7 +608,8 @@ function AdminOrdersPage() {
                             o.status === 'confirmed' ? 'bg-blue-500' :
                             o.status === 'packed' ? 'bg-purple-500' :
                             o.status === 'shipped' ? 'bg-indigo-500' :
-                            o.status === 'delivered' ? 'bg-emerald-500' : 'bg-rose-500'
+                            o.status === 'delivered' ? 'bg-emerald-500' :
+                            o.status === 'returned' ? 'bg-orange-500' : 'bg-rose-500'
                           }`} />
                           <span className="capitalize">{o.status.replace('_', ' ')}</span>
                         </span>

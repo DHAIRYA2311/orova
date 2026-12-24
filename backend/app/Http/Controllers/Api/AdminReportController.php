@@ -467,7 +467,7 @@ class AdminReportController extends Controller
             ->orderBy('created_at', 'desc')
             ->get();
 
-        $validOrders = $orders->whereNotIn('status', ['cancelled', 'refunded']);
+        $validOrders = $orders->whereNotIn('status', ['cancelled', 'returned', 'refunded']);
         $cancelledOrReturned = $orders->filter(
             fn ($o) => in_array($o->status, ['cancelled', 'returned', 'refunded']) || $o->payment_status === 'refunded'
         );
@@ -527,24 +527,36 @@ class AdminReportController extends Controller
 
         // 3. Return / Cancelled / Refunded Report
         $returnRows = $cancelledOrReturned->map(function ($o) {
+            $restocked = $o->items->sum('returned_restock_quantity');
+            $damaged = $o->items->sum('returned_damaged_quantity');
             return [
                 'id' => $o->id,
                 'order_number' => $o->order_number,
                 'order_date' => $o->created_at->format('Y-m-d'),
-                'cancelled_date' => $o->cancelled_at ? $o->cancelled_at->format('Y-m-d') : $o->updated_at->format('Y-m-d'),
+                'cancelled_date' => $o->returned_at
+                    ? $o->returned_at->format('Y-m-d')
+                    : ($o->cancelled_at ? $o->cancelled_at->format('Y-m-d') : $o->updated_at->format('Y-m-d')),
                 'customer_name' => $o->customer_name,
                 'customer_phone' => $o->customer_phone,
                 'payment_method' => strtoupper($o->payment_method ?: 'UPI'),
                 'payment_status' => $o->payment_status ?: 'pending',
                 'status' => $o->status,
-                'reason' => $o->cancel_reason ?: 'Customer / Admin Cancellation',
+                'return_type' => $o->return_type,
+                'reason' => $o->return_reason ?: $o->cancel_reason ?: 'Customer / Admin Cancellation',
+                'restocked_pouches' => (int) $restocked,
+                'damaged_pouches' => (int) $damaged,
+                'refund_amount' => round((float) ($o->refund_amount ?? 0), 2),
+                'return_shipping_loss' => round((float) ($o->return_shipping_loss ?? 0), 2),
                 'total_amount' => round((float) $o->total_amount, 2),
             ];
         })->values();
 
         $returnSummary = [
             'cancelled_count' => $cancelledOrReturned->count(),
+            'returned_count' => $cancelledOrReturned->where('status', 'returned')->count(),
             'refunded_count' => $cancelledOrReturned->where('payment_status', 'refunded')->count(),
+            'restocked_pouches' => (int) $returnRows->sum('restocked_pouches'),
+            'damaged_pouches' => (int) $returnRows->sum('damaged_pouches'),
             'cancelled_value' => round($cancelledOrReturned->sum('total_amount'), 2),
             'cancellation_rate_pct' => $orders->count() > 0
                 ? round(($cancelledOrReturned->count() / $orders->count()) * 100, 2)

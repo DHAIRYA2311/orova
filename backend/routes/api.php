@@ -126,6 +126,7 @@ Route::middleware(['auth:sanctum', 'role:admin,manager'])->prefix('admin')->grou
 
     // Phase 3: Products, Categories & Collections
     Route::get('inventory', [AdminProductController::class, 'inventoryOverview']);
+    Route::get('inventory/movements', [AdminProductController::class, 'inventoryMovements']);
     Route::apiResource('categories', AdminCategoryController::class);
     Route::apiResource('collections', AdminCollectionController::class);
     Route::apiResource('products', AdminProductController::class);
@@ -156,6 +157,7 @@ Route::middleware(['auth:sanctum', 'role:admin,manager'])->prefix('admin')->grou
     Route::apiResource('orders', AdminOrderController::class);
     Route::post('orders/{id}/verify-call-payment', [AdminOrderController::class, 'verifyCallAndPayment']);
     Route::patch('orders/{id}/status', [AdminOrderController::class, 'updateStatus']);
+    Route::post('orders/{id}/return', [AdminOrderController::class, 'processReturn']);
     Route::get('orders/{id}/packing-slip', [AdminOrderController::class, 'packingSlip']);
     Route::get('orders/{id}/invoice', [AdminOrderController::class, 'invoice']);
 

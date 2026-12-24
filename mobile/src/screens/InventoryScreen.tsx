@@ -32,6 +32,8 @@ export function InventoryScreen() {
   const apiBase = getApiBaseUrl();
 
   const [search, setSearch] = useState('');
+  const [subTab, setSubTab] = useState<'stock' | 'ledger'>('stock');
+  const [movementType, setMovementType] = useState('all');
   const [healthFilter, setHealthFilter] = useState<'all' | 'low_stock' | 'out_of_stock'>('all');
   const [scannerOpen, setScannerOpen] = useState(false);
 
@@ -39,6 +41,7 @@ export function InventoryScreen() {
   const [adjustTarget, setAdjustTarget] = useState<{ productName: string; variant: any } | null>(null);
   const [stockQty, setStockQty] = useState('');
   const [lowThreshold, setLowThreshold] = useState('');
+  const [adjustNotes, setAdjustNotes] = useState('');
 
   const { data, isLoading, refetch, isRefetching } = useQuery({
     queryKey: ['mobile-inventory'],
@@ -47,6 +50,27 @@ export function InventoryScreen() {
       return res.data;
     },
   });
+
+  const {
+    data: movementsData,
+    isLoading: loadingMovements,
+    refetch: refetchMovements,
+    isRefetching: refetchingMovements,
+  } = useQuery({
+    queryKey: ['mobile-inventory-movements', movementType, search],
+    queryFn: async () => {
+      const res = await api.get('/api/admin/inventory/movements', {
+        params: {
+          movement_type: movementType,
+          search: search.trim() || undefined,
+          per_page: 40,
+        },
+      });
+      return res.data;
+    },
+    enabled: subTab === 'ledger',
+  });
+  const movements: any[] = movementsData?.movements?.data || movementsData?.movements || [];
 
   const summary = data?.summary || {};
   const products: any[] = data?.products || [];
@@ -66,17 +90,20 @@ export function InventoryScreen() {
   }, [products, search, healthFilter]);
 
   const adjustMutation = useMutation({
-    mutationFn: async ({ variantId, stock_quantity, low_stock_threshold }: any) => {
+    mutationFn: async ({ variantId, stock_quantity, low_stock_threshold, notes }: any) => {
       const res = await api.patch(`/api/admin/variants/${variantId}/stock`, {
         stock_quantity,
         low_stock_threshold,
+        notes,
       });
       return res.data;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory-movements'] });
       queryClient.invalidateQueries({ queryKey: ['mobile-products'] });
       setAdjustTarget(null);
+      setAdjustNotes('');
       Alert.alert('Updated', 'Shelf stock updated successfully.');
     },
     onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Could not update stock.')),
@@ -86,6 +113,7 @@ export function InventoryScreen() {
     setAdjustTarget({ productName, variant });
     setStockQty(String(variant.stock_quantity ?? 0));
     setLowThreshold(String(variant.low_stock_threshold ?? 10));
+    setAdjustNotes('');
   };
 
   const handleBarcodeScanned = (rawValue: string) => {
@@ -109,10 +137,34 @@ export function InventoryScreen() {
 
   return (
     <View style={{ flex: 1 }}>
+      {/* Sub-Tabs: Shelf Stock vs Stock Ledger */}
+      <View style={styles.subTabRow}>
+        {[
+          { id: 'stock', label: 'Shelf Stock' },
+          { id: 'ledger', label: 'Stock Ledger' },
+        ].map((t) => {
+          const active = subTab === t.id;
+          return (
+            <Pressable
+              key={t.id}
+              onPress={() => setSubTab(t.id as any)}
+              style={[styles.subTabBtn, active && styles.subTabBtnActive]}
+            >
+              <Text style={[styles.subTabTxt, active && { color: '#fff' }]}>{t.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
       {/* Summary Strip */}
       <View style={styles.metricsRow}>
         <MetricBox label="Total Pouches" value={summary.total_pouches || 0} sublabel={`${summary.total_skus || 0} SKUs`} />
-        <MetricBox label="Shelf Value" value={formatCurrency(summary.total_shelf_value)} accent={COLORS.burgundy} />
+        <MetricBox
+          label="Returned +"
+          value={summary.returned_restocked_pouches || 0}
+          sublabel={`${summary.returned_damaged_pouches || 0} damaged`}
+          accent={COLORS.burgundy}
+        />
         <MetricBox
           label="Alerts"
           value={(summary.low_stock_skus || 0) + (summary.out_of_stock_skus || 0)}
@@ -128,7 +180,7 @@ export function InventoryScreen() {
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Search product or SKU..."
+            placeholder={subTab === 'ledger' ? 'Search Order #, SKU, note...' : 'Search product or SKU...'}
             placeholderTextColor={COLORS.subtle}
             style={styles.searchInput}
           />
@@ -138,9 +190,94 @@ export function InventoryScreen() {
             </Pressable>
           ) : null}
         </View>
-        <Btn title="Scan" icon="barcode-outline" variant="secondary" compact onPress={() => setScannerOpen(true)} />
+        {subTab === 'stock' ? (
+          <Btn title="Scan" icon="barcode-outline" variant="secondary" compact onPress={() => setScannerOpen(true)} />
+        ) : null}
       </View>
 
+      {subTab === 'ledger' ? (
+        <>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pillRow} contentContainerStyle={{ gap: 6, paddingHorizontal: 14 }}>
+            {[
+              { id: 'all', label: 'All' },
+              { id: 'order_return_restock', label: 'Return Restocked' },
+              { id: 'order_return_damaged', label: 'Damaged Write-Off' },
+              { id: 'order_confirmed', label: 'Order Deducted' },
+              { id: 'order_cancelled', label: 'Cancelled' },
+              { id: 'batch_packaging', label: 'Batch Packed' },
+              { id: 'manual_adjustment', label: 'Manual Audit' },
+            ].map((tab) => {
+              const active = movementType === tab.id;
+              return (
+                <Pressable
+                  key={tab.id}
+                  onPress={() => setMovementType(tab.id)}
+                  style={[styles.pill, active && styles.pillActive]}
+                >
+                  <Text style={[styles.pillText, active && { color: '#fff' }]}>{tab.label}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          <FlatList
+            data={movements}
+            keyExtractor={(item) => String(item.id)}
+            contentContainerStyle={{ padding: 14, paddingBottom: 32 }}
+            refreshControl={
+              <RefreshControl refreshing={refetchingMovements} onRefresh={() => { refetchMovements(); }} tintColor={COLORS.burgundy} />
+            }
+            renderItem={({ item: mv }) => {
+              const delta = Number(mv.quantity_change || 0);
+              const dmg = Number(mv.damaged_quantity || 0);
+              const tone =
+                mv.movement_type === 'order_return_restock'
+                  ? 'emerald'
+                  : mv.movement_type === 'order_return_damaged'
+                  ? 'rose'
+                  : mv.movement_type === 'batch_packaging'
+                  ? 'orange'
+                  : 'neutral';
+              return (
+                <Card>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <Badge label={String(mv.movement_type || '').replace(/_/g, ' ').toUpperCase()} tone={tone} />
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '800',
+                        color: dmg > 0 ? COLORS.rose : delta > 0 ? COLORS.emerald : COLORS.amber,
+                      }}
+                    >
+                      {dmg > 0 ? `${dmg} damaged` : delta > 0 ? `+${delta} pcs` : `${delta} pcs`}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: COLORS.charcoal, marginTop: 6 }}>
+                    {mv.product?.name || 'Product'} — {mv.variant?.name}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 2 }}>
+                    {mv.variant?.sku} • Stock: {mv.balance_before} → {mv.balance_after} pcs
+                  </Text>
+                  {mv.reference_label ? (
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.burgundy, marginTop: 4 }}>
+                      Ref: {mv.reference_label}
+                    </Text>
+                  ) : null}
+                  {mv.notes ? <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 2 }}>{mv.notes}</Text> : null}
+                </Card>
+              );
+            }}
+            ListEmptyComponent={
+              loadingMovements ? (
+                <ActivityIndicator size="large" color={COLORS.burgundy} style={{ marginTop: 40 }} />
+              ) : (
+                <EmptyState icon="swap-vertical-outline" title="No stock movements yet" />
+              )
+            }
+          />
+        </>
+      ) : (
+      <>
       {/* Health Filter Pills */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.pillRow} contentContainerStyle={{ gap: 6, paddingHorizontal: 14 }}>
         {[
@@ -300,6 +437,12 @@ export function InventoryScreen() {
               onChangeText={setLowThreshold}
               keyboardType="numeric"
             />
+            <Field
+              label="Audit Reason / Note (Optional)"
+              value={adjustNotes}
+              onChangeText={setAdjustNotes}
+              placeholder="e.g., Physical shelf count / damaged pouch"
+            />
 
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <Btn title="Cancel" variant="outline" onPress={() => setAdjustTarget(null)} style={{ flex: 1 }} />
@@ -313,6 +456,7 @@ export function InventoryScreen() {
                     variantId: adjustTarget.variant.id,
                     stock_quantity: Math.max(0, parseInt(stockQty, 10) || 0),
                     low_stock_threshold: Math.max(0, parseInt(lowThreshold, 10) || 10),
+                    notes: adjustNotes.trim() || undefined,
                   });
                 }}
                 style={{ flex: 1 }}
@@ -321,6 +465,8 @@ export function InventoryScreen() {
           </View>
         </View>
       </Modal>
+      </>
+      )}
 
       <BarcodeScannerModal
         visible={scannerOpen}
@@ -333,6 +479,30 @@ export function InventoryScreen() {
 }
 
 const styles = StyleSheet.create({
+  subTabRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingTop: 10,
+  },
+  subTabBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 12,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+  },
+  subTabBtnActive: {
+    backgroundColor: COLORS.burgundy,
+    borderColor: COLORS.burgundy,
+  },
+  subTabTxt: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: COLORS.muted,
+  },
   metricsRow: {
     flexDirection: 'row',
     gap: 8,

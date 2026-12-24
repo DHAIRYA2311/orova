@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\ProductVariant;
+use App\Services\InventoryLedgerService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -24,7 +25,7 @@ class AdminOrderController extends Controller
         $callVerified = $request->query('call_verified', '');
         $perPage = intval($request->query('per_page', 20));
 
-        $query = Order::with(['items.product', 'items.variant', 'callVerifier:id,name', 'paymentVerifier:id,name']);
+        $query = Order::with(['items.product', 'items.variant', 'callVerifier:id,name', 'paymentVerifier:id,name', 'returnProcessor:id,name']);
 
         // Filter by Order Lifecycle Status
         if ($status && $status !== 'all') {
@@ -72,9 +73,10 @@ class AdminOrderController extends Controller
             'shipped' => Order::where('status', 'shipped')->count(),
             'delivered' => Order::where('status', 'delivered')->count(),
             'cancelled' => Order::where('status', 'cancelled')->count(),
+            'returned' => Order::where('status', 'returned')->count(),
             'today_orders_count' => Order::where('created_at', '>=', $today)->count(),
             'today_sales_value' => Order::where('created_at', '>=', $today)
-                ->where('status', '!=', 'cancelled')
+                ->whereNotIn('status', ['cancelled', 'returned'])
                 ->sum('total_amount'),
             'channel_counts' => [
                 'web_store' => Order::where('source', 'web_store')->count(),
@@ -100,6 +102,7 @@ class AdminOrderController extends Controller
             'customer:id,name,email,phone',
             'callVerifier:id,name',
             'paymentVerifier:id,name',
+            'returnProcessor:id,name',
             'statusLogs.user:id,name',
         ])->findOrFail($id);
 
@@ -155,8 +158,14 @@ class AdminOrderController extends Controller
                                 'message' => "Cannot confirm order. Insufficient shelf inventory for {$item->product_name} ({$item->variant_name}). Available: {$variant->stock_quantity}, Required: {$item->quantity}.",
                             ], 422);
                         }
-                        // Decrement stock
-                        $variant->decrement('stock_quantity', $item->quantity);
+                        // Decrement stock & log ledger movement
+                        InventoryLedgerService::adjustStock($variant, -$item->quantity, 'order_confirmed', [
+                            'reference_type' => 'order',
+                            'reference_id' => $order->id,
+                            'reference_label' => $order->order_number,
+                            'notes' => "Stock deducted upon call/payment verification for {$order->order_number}.",
+                            'created_by' => $user ? $user->id : null,
+                        ]);
                     }
                 }
             }
@@ -258,7 +267,13 @@ class AdminOrderController extends Controller
                                     'message' => "Cannot confirm order. Insufficient shelf inventory for {$item->product_name} ({$item->variant_name}). Available: {$variant->stock_quantity}, Required: {$item->quantity}.",
                                 ], 422);
                             }
-                            $variant->decrement('stock_quantity', $item->quantity);
+                            InventoryLedgerService::adjustStock($variant, -$item->quantity, 'order_confirmed', [
+                                'reference_type' => 'order',
+                                'reference_id' => $order->id,
+                                'reference_label' => $order->order_number,
+                                'notes' => "Stock deducted upon order confirmation for {$order->order_number}.",
+                                'created_by' => $user ? $user->id : null,
+                            ]);
                         }
                     }
                 }
@@ -324,9 +339,15 @@ class AdminOrderController extends Controller
                 // Restore deducted stock if order was confirmed or packed
                 if (in_array($fromStatus, ['confirmed', 'packed', 'shipped'])) {
                     foreach ($order->items as $item) {
-                        $variant = ProductVariant::find($item->product_variant_id);
+                        $variant = ProductVariant::lockForUpdate()->find($item->product_variant_id);
                         if ($variant) {
-                            $variant->increment('stock_quantity', $item->quantity);
+                            InventoryLedgerService::adjustStock($variant, $item->quantity, 'order_cancelled', [
+                                'reference_type' => 'order',
+                                'reference_id' => $order->id,
+                                'reference_label' => $order->order_number,
+                                'notes' => "Stock automatically restored on order cancellation ({$order->order_number}).",
+                                'created_by' => $user ? $user->id : null,
+                            ]);
                         }
                     }
                 }
@@ -361,7 +382,167 @@ class AdminOrderController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => "Order {$order->order_number} status updated to {$newStatus}.",
-                'order' => $order->fresh(['items.variant', 'statusLogs.user:id,name']),
+                'order' => $order->fresh(['items.variant', 'returnProcessor:id,name', 'statusLogs.user:id,name']),
+            ]);
+        });
+    }
+
+    /**
+     * Process Order Return (Customer Return, Courier RTO, or Flipkart Return)
+     * Splits each returned line item into Sealed/Resellable restock vs Damaged/Opened write-off.
+     */
+    public function processReturn(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'return_type' => 'required|string|in:customer_return,courier_rto,flipkart_return',
+            'return_reason' => 'required|string|max:500',
+            'return_notes' => 'nullable|string|max:1000',
+            'refund_status' => 'nullable|string|in:none,pending,refunded,partial_refund',
+            'refund_amount' => 'nullable|numeric|min:0',
+            'return_shipping_loss' => 'nullable|numeric|min:0',
+            'items' => 'required|array|min:1',
+            'items.*.order_item_id' => 'required|integer',
+            'items.*.restock_qty' => 'required|integer|min:0',
+            'items.*.damaged_qty' => 'required|integer|min:0',
+            'items.*.notes' => 'nullable|string|max:300',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $order = Order::with('items.variant')->findOrFail($id);
+        if (! in_array($order->status, ['shipped', 'delivered'])) {
+            return response()->json([
+                'success' => false,
+                'message' => "Only shipped or delivered orders can be processed as a return (current status: {$order->status}).",
+            ], 422);
+        }
+
+        $itemInputMap = collect($request->input('items'))->keyBy('order_item_id');
+        $totalRestock = 0;
+        $totalDamaged = 0;
+
+        foreach ($order->items as $item) {
+            $entry = $itemInputMap->get($item->id);
+            if (! $entry) {
+                continue;
+            }
+            $rQty = (int) ($entry['restock_qty'] ?? 0);
+            $dQty = (int) ($entry['damaged_qty'] ?? 0);
+            if ($rQty + $dQty > $item->quantity) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Return quantity exceeds ordered quantity for {$item->product_name} ({$item->variant_name}). Ordered: {$item->quantity}, Entered: " . ($rQty + $dQty) . '.',
+                ], 422);
+            }
+            $totalRestock += $rQty;
+            $totalDamaged += $dQty;
+        }
+
+        if ($totalRestock + $totalDamaged < 1) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Enter at least 1 returned pouch (sealed restock or damaged write-off).',
+            ], 422);
+        }
+
+        $user = auth()->user();
+
+        return DB::transaction(function () use ($request, $order, $itemInputMap, $user, $totalRestock, $totalDamaged) {
+            $fromStatus = $order->status;
+
+            foreach ($order->items as $item) {
+                $entry = $itemInputMap->get($item->id);
+                if (! $entry) {
+                    continue;
+                }
+
+                $rQty = (int) ($entry['restock_qty'] ?? 0);
+                $dQty = (int) ($entry['damaged_qty'] ?? 0);
+                $itemNote = $entry['notes'] ?? null;
+
+                $item->returned_restock_quantity = $rQty;
+                $item->returned_damaged_quantity = $dQty;
+                $item->return_condition_notes = $itemNote;
+                $item->save();
+
+                $variant = $item->product_variant_id
+                    ? ProductVariant::lockForUpdate()->find($item->product_variant_id)
+                    : null;
+
+                if ($variant) {
+                    if ($rQty > 0) {
+                        InventoryLedgerService::adjustStock($variant, $rQty, 'order_return_restock', [
+                            'reference_type' => 'order',
+                            'reference_id' => $order->id,
+                            'reference_label' => $order->order_number,
+                            'notes' => trim("Sealed return restocked (+{$rQty}) from {$order->order_number} ({$request->return_type}). " . ($itemNote ?: '')),
+                            'created_by' => $user ? $user->id : null,
+                        ]);
+                    }
+                    if ($dQty > 0) {
+                        InventoryLedgerService::recordDamagedWriteOff($variant, $dQty, [
+                            'reference_type' => 'order',
+                            'reference_id' => $order->id,
+                            'reference_label' => $order->order_number,
+                            'notes' => trim("Damaged/opened return quarantine ({$dQty} pouches) from {$order->order_number}. " . ($itemNote ?: $request->return_reason)),
+                            'created_by' => $user ? $user->id : null,
+                        ]);
+                    }
+                }
+            }
+
+            $refundStatus = $request->input('refund_status', 'none');
+            $order->status = 'returned';
+            $order->return_type = $request->return_type;
+            $order->return_reason = $request->return_reason;
+            $order->return_notes = $request->return_notes;
+            $order->refund_status = $refundStatus;
+            $order->refund_amount = (float) ($request->input('refund_amount', 0) ?? 0);
+            $order->return_shipping_loss = (float) ($request->input('return_shipping_loss', 0) ?? 0);
+            $order->returned_at = now();
+            $order->return_processed_by = $user ? $user->id : null;
+            if ($refundStatus === 'refunded') {
+                $order->payment_status = 'refunded';
+            }
+            $order->save();
+
+            $typeLabel = match ($request->return_type) {
+                'courier_rto' => 'Courier RTO',
+                'flipkart_return' => 'Flipkart Return',
+                default => 'Customer Return',
+            };
+
+            $order->logStatusTransition(
+                'returned',
+                'order_returned',
+                "{$typeLabel} processed (from {$fromStatus}). Reason: {$order->return_reason}. Shelf restocked: +{$totalRestock} pouches, Damaged write-off: {$totalDamaged} pouches.",
+                $user ? $user->id : null
+            );
+
+            \App\Services\SecurityService::logAudit(
+                'order.returned',
+                'orders',
+                "Order {$order->order_number} marked Returned ({$typeLabel}): +{$totalRestock} restocked, {$totalDamaged} damaged",
+                $user,
+                [
+                    'severity' => $totalDamaged > 0 ? 'warning' : 'info',
+                    'target_type' => 'order',
+                    'target_id' => $order->id,
+                    'target_label' => $order->order_number,
+                    'request' => $request,
+                ]
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => "Return processed for {$order->order_number}: +{$totalRestock} pouches restocked, {$totalDamaged} damaged written off.",
+                'order' => $order->fresh(['items.variant', 'returnProcessor:id,name', 'statusLogs.user:id,name']),
             ]);
         });
     }
@@ -513,7 +694,13 @@ class AdminOrderController extends Controller
                 ]);
 
                 if ($autoConfirm) {
-                    $variant->decrement('stock_quantity', $prep['quantity']);
+                    InventoryLedgerService::adjustStock($variant, -$prep['quantity'], 'order_confirmed', [
+                        'reference_type' => 'order',
+                        'reference_id' => $order->id,
+                        'reference_label' => $order->order_number,
+                        'notes' => "Stock deducted upon {$source} order creation ({$order->order_number}).",
+                        'created_by' => $user ? $user->id : null,
+                    ]);
                 }
             }
 
@@ -712,7 +899,13 @@ class AdminOrderController extends Controller
                     ]);
 
                     if ($autoConfirm) {
-                        $variant->decrement('stock_quantity', $prep['quantity']);
+                        InventoryLedgerService::adjustStock($variant, -$prep['quantity'], 'order_confirmed', [
+                            'reference_type' => 'order',
+                            'reference_id' => $order->id,
+                            'reference_label' => $order->order_number,
+                            'notes' => "Stock deducted upon Flipkart CSV import ({$order->order_number}).",
+                            'created_by' => $user ? $user->id : null,
+                        ]);
                     }
                 }
 

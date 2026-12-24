@@ -43,6 +43,7 @@ function getOrderStatusTone(status: string): 'emerald' | 'amber' | 'orange' | 'i
       return 'indigo';
     case 'packed':
     case 'shipped':
+    case 'returned':
       return 'orange';
     case 'cancelled':
       return 'rose';
@@ -66,6 +67,16 @@ export function OrdersScreen() {
   const [courierPartner, setCourierPartner] = useState('Delhivery');
   const [trackingNo, setTrackingNo] = useState('');
   const [pdfBusy, setPdfBusy] = useState(false);
+
+  // Return Inspection Sub-View State
+  const [returnMode, setReturnMode] = useState(false);
+  const [returnType, setReturnType] = useState<'customer_return' | 'courier_rto' | 'flipkart_return'>('customer_return');
+  const [returnReason, setReturnReason] = useState('');
+  const [refundStatus, setRefundStatus] = useState<'none' | 'pending' | 'refunded' | 'partial_refund'>('pending');
+  const [refundAmount, setRefundAmount] = useState('0');
+  const [returnShippingLoss, setReturnShippingLoss] = useState('0');
+  const [returnNotes, setReturnNotes] = useState('');
+  const [returnSplits, setReturnSplits] = useState<Record<number, { restock_qty: number; damaged_qty: number }>>({});
 
   // Create Manual / Flipkart Order Modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -168,11 +179,47 @@ export function OrdersScreen() {
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
       queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory-movements'] });
       if (res?.order) setActiveOrder(res.order);
       Alert.alert('Updated', res?.message || 'Order status updated.');
     },
     onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Could not update status.')),
   });
+
+  const processReturnMutation = useMutation({
+    mutationFn: async ({ id, payload }: { id: number; payload: any }) => {
+      const res = await api.post(`/api/admin/orders/${id}/return`, payload);
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory-movements'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-products'] });
+      if (res?.order) setActiveOrder(res.order);
+      setReturnMode(false);
+      Alert.alert('Return Processed', res?.message || 'Order returned & inventory updated.');
+    },
+    onError: (err: any) => Alert.alert('Return Failed', extractApiError(err, 'Could not process order return.')),
+  });
+
+  const openReturnEditor = (order: any) => {
+    const init: Record<number, { restock_qty: number; damaged_qty: number }> = {};
+    (order.items || []).forEach((it: any) => {
+      init[it.id] = {
+        restock_qty: Number(it.quantity || 0),
+        damaged_qty: 0,
+      };
+    });
+    setReturnSplits(init);
+    setReturnType(order.source === 'flipkart' ? 'flipkart_return' : 'customer_return');
+    setReturnReason('');
+    setReturnNotes('');
+    setRefundStatus(order.payment_status === 'verified' ? 'pending' : 'none');
+    setRefundAmount(order.payment_status === 'verified' ? String(Number(order.total_amount || 0)) : '0');
+    setReturnShippingLoss('0');
+    setReturnMode(true);
+  };
 
   const createOrderMutation = useMutation({
     mutationFn: async (payload: any) => {
@@ -189,6 +236,7 @@ export function OrdersScreen() {
   });
 
   const openOrder = async (order: any) => {
+    setReturnMode(false);
     setActiveOrder(order);
     setUtrRef(order.payment_reference_id || '');
     setCourierPartner(order.courier_partner || 'Delhivery');
@@ -316,6 +364,8 @@ export function OrdersScreen() {
           { id: 'packed', label: 'Packed' },
           { id: 'shipped', label: 'Shipped' },
           { id: 'delivered', label: 'Delivered' },
+          { id: 'returned', label: 'Returned' },
+          { id: 'cancelled', label: 'Cancelled' },
         ].map((st) => {
           const active = statusFilter === st.id;
           return (
@@ -556,7 +606,25 @@ export function OrdersScreen() {
                   </Card>
                 )}
 
-                {activeOrder.status === 'shipped' && (
+                {activeOrder.status === 'returned' && (
+                  <Card style={{ backgroundColor: COLORS.orangeBg, borderColor: '#FED7AA' }}>
+                    <Text style={[styles.sectionLbl, { color: COLORS.orange }]}>Return Summary</Text>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.charcoal }}>
+                      {String(activeOrder.return_type || 'customer_return').replace(/_/g, ' ').toUpperCase()}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: COLORS.charcoal, marginTop: 3 }}>
+                      Reason: {activeOrder.return_reason || '—'}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 3 }}>
+                      Refund: {String(activeOrder.refund_status || 'none').toUpperCase()} ({formatCurrency(activeOrder.refund_amount || 0)})
+                      {Number(activeOrder.return_shipping_loss || 0) > 0
+                        ? ` • Return Loss: ${formatCurrency(activeOrder.return_shipping_loss)}`
+                        : ''}
+                    </Text>
+                  </Card>
+                )}
+
+                {activeOrder.status === 'shipped' && !returnMode && (
                   <Card>
                     <Text style={styles.sectionLbl}>Next Step: Complete Delivery</Text>
                     <Btn
@@ -569,7 +637,199 @@ export function OrdersScreen() {
                   </Card>
                 )}
 
-                {activeOrder.status !== 'cancelled' && activeOrder.status !== 'delivered' && (
+                {(activeOrder.status === 'shipped' || activeOrder.status === 'delivered') && !returnMode && (
+                  <Card>
+                    <Text style={styles.sectionLbl}>Order Return &amp; Inventory Split</Text>
+                    <Text style={{ fontSize: 11, color: COLORS.muted, marginBottom: 10 }}>
+                      Inspect returned pouches cleanly: sealed units return to Ready Shelf; damaged/opened units are quarantined as write-offs.
+                    </Text>
+                    <Btn
+                      title="Process Return & Inspect Stock"
+                      icon="return-down-back-outline"
+                      variant="orange"
+                      onPress={() => openReturnEditor(activeOrder)}
+                    />
+                  </Card>
+                )}
+
+                {returnMode && (
+                  <Card style={{ borderColor: COLORS.orange, borderWidth: 1.5 }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                      <Text style={[styles.sectionLbl, { marginBottom: 0 }]}>Return Inspection Split</Text>
+                      <Pressable onPress={() => setReturnMode(false)}>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.muted }}>Close</Text>
+                      </Pressable>
+                    </View>
+
+                    <SelectPickerField
+                      label="Return Type"
+                      required
+                      value={returnType}
+                      options={[
+                        { value: 'customer_return', label: 'Customer Return' },
+                        { value: 'courier_rto', label: 'Courier RTO (Undelivered)' },
+                        { value: 'flipkart_return', label: 'Flipkart Return (SPF / RTO)' },
+                      ]}
+                      onSelect={(v) => setReturnType(v as any)}
+                    />
+
+                    <Field
+                      label="Return Reason"
+                      required
+                      value={returnReason}
+                      onChangeText={setReturnReason}
+                      placeholder="e.g., Customer refused parcel / Damaged bag"
+                    />
+
+                    <SelectPickerField
+                      label="Refund Status"
+                      value={refundStatus}
+                      options={[
+                        { value: 'none', label: 'No Refund Required' },
+                        { value: 'pending', label: 'Pending Refund' },
+                        { value: 'refunded', label: 'Refunded' },
+                        { value: 'partial_refund', label: 'Partial Refund' },
+                      ]}
+                      onSelect={(v) => setRefundStatus(v as any)}
+                    />
+
+                    <View style={{ flexDirection: 'row', gap: 10 }}>
+                      <View style={{ flex: 1 }}>
+                        <Field label="Refund (₹)" value={refundAmount} onChangeText={setRefundAmount} keyboardType="numeric" />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Field label="Return Shipping Loss (₹)" value={returnShippingLoss} onChangeText={setReturnShippingLoss} keyboardType="numeric" />
+                      </View>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+                      <Btn
+                        title="All Sealed → Restock"
+                        variant="secondary"
+                        compact
+                        onPress={() => {
+                          const next: typeof returnSplits = {};
+                          (activeOrder.items || []).forEach((it: any) => {
+                            next[it.id] = { restock_qty: Number(it.quantity || 0), damaged_qty: 0 };
+                          });
+                          setReturnSplits(next);
+                        }}
+                        style={{ flex: 1 }}
+                      />
+                      <Btn
+                        title="All Damaged"
+                        variant="danger"
+                        compact
+                        onPress={() => {
+                          const next: typeof returnSplits = {};
+                          (activeOrder.items || []).forEach((it: any) => {
+                            next[it.id] = { restock_qty: 0, damaged_qty: Number(it.quantity || 0) };
+                          });
+                          setReturnSplits(next);
+                        }}
+                        style={{ flex: 1 }}
+                      />
+                    </View>
+
+                    {(activeOrder.items || []).map((it: any) => {
+                      const split = returnSplits[it.id] || { restock_qty: 0, damaged_qty: 0 };
+                      const orderedQty = Number(it.quantity || 0);
+                      const overLimit = split.restock_qty + split.damaged_qty > orderedQty;
+                      return (
+                        <View
+                          key={it.id}
+                          style={{
+                            padding: 10,
+                            borderRadius: 12,
+                            backgroundColor: overLimit ? COLORS.roseBg : COLORS.cream,
+                            borderWidth: 1,
+                            borderColor: overLimit ? COLORS.rose : COLORS.creamBorder,
+                            marginBottom: 8,
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.charcoal }}>
+                            {it.product_name} — {it.variant_name}
+                          </Text>
+                          <Text style={{ fontSize: 10, color: COLORS.muted, marginBottom: 6 }}>
+                            Ordered: {orderedQty} pouches {overLimit ? '• Exceeds ordered qty!' : ''}
+                          </Text>
+                          <View style={{ flexDirection: 'row', gap: 10 }}>
+                            <View style={{ flex: 1 }}>
+                              <Field
+                                label="Sealed (+Shelf)"
+                                value={String(split.restock_qty)}
+                                onChangeText={(txt) => {
+                                  const v = Math.max(0, parseInt(txt.replace(/[^\d]/g, ''), 10) || 0);
+                                  setReturnSplits((prev) => ({
+                                    ...prev,
+                                    [it.id]: { ...split, restock_qty: v },
+                                  }));
+                                }}
+                                keyboardType="numeric"
+                              />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                              <Field
+                                label="Damaged (Write-off)"
+                                value={String(split.damaged_qty)}
+                                onChangeText={(txt) => {
+                                  const v = Math.max(0, parseInt(txt.replace(/[^\d]/g, ''), 10) || 0);
+                                  setReturnSplits((prev) => ({
+                                    ...prev,
+                                    [it.id]: { ...split, damaged_qty: v },
+                                  }));
+                                }}
+                                keyboardType="numeric"
+                              />
+                            </View>
+                          </View>
+                        </View>
+                      );
+                    })}
+
+                    <Field
+                      label="Inspection Notes (Optional)"
+                      value={returnNotes}
+                      onChangeText={setReturnNotes}
+                      multiline
+                      placeholder="Parcel seal / courier condition..."
+                    />
+
+                    <Btn
+                      title="Confirm Return & Update Inventory"
+                      icon="checkmark-done-outline"
+                      variant="primary"
+                      loading={processReturnMutation.isPending}
+                      onPress={() => {
+                        if (!returnReason.trim()) {
+                          Alert.alert('Required', 'Please enter a return reason.');
+                          return;
+                        }
+                        processReturnMutation.mutate({
+                          id: activeOrder.id,
+                          payload: {
+                            return_type: returnType,
+                            return_reason: returnReason.trim(),
+                            return_notes: returnNotes.trim() || undefined,
+                            refund_status: refundStatus,
+                            refund_amount: Number(refundAmount || 0),
+                            return_shipping_loss: Number(returnShippingLoss || 0),
+                            items: (activeOrder.items || []).map((it: any) => {
+                              const split = returnSplits[it.id] || { restock_qty: 0, damaged_qty: 0 };
+                              return {
+                                order_item_id: it.id,
+                                restock_qty: Number(split.restock_qty || 0),
+                                damaged_qty: Number(split.damaged_qty || 0),
+                              };
+                            }),
+                          },
+                        });
+                      }}
+                    />
+                  </Card>
+                )}
+
+                {activeOrder.status !== 'cancelled' && activeOrder.status !== 'delivered' && activeOrder.status !== 'returned' && (
                   <Btn
                     title="Cancel Order"
                     icon="close-circle-outline"

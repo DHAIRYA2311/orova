@@ -716,9 +716,18 @@ class ProductionBatchController extends Controller
                     ]);
 
                     $variant = ProductVariant::lockForUpdate()->findOrFail($pack['product_variant']->id);
-                    $variant->stock_quantity += $pack['quantity_pouches_packed'];
                     $variant->cost_price = $pack['unit_cost_allocated'];
-                    $variant->save();
+                    \App\Services\InventoryLedgerService::adjustStock(
+                        $variant,
+                        (int) $pack['quantity_pouches_packed'],
+                        'batch_packaging',
+                        [
+                            'reference_type' => 'production_batch',
+                            'reference_id' => $batch->id,
+                            'reference_label' => $itemModel->batch_code ?: $batch->batch_code,
+                            'notes' => "Packed {$pack['quantity_pouches_packed']} × {$pack['pouch_size_grams']}g pouches from dehydration batch.",
+                        ]
+                    );
                 }
 
                 $touchedProductIds[$itemModel->product_id] = true;

@@ -25,6 +25,7 @@ import {
   CreditCard,
   History,
   ExternalLink,
+  RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ShippingSlipDocument } from '@/components/print/ShippingSlipDocument';
@@ -84,6 +85,16 @@ function AdminOrderDetailPage() {
   const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
 
+  // Return Inspection Modal State
+  const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
+  const [returnType, setReturnType] = useState<'customer_return' | 'courier_rto' | 'flipkart_return'>('customer_return');
+  const [returnReason, setReturnReason] = useState('');
+  const [returnNotes, setReturnNotes] = useState('');
+  const [refundStatus, setRefundStatus] = useState<'none' | 'pending' | 'refunded' | 'partial_refund'>('pending');
+  const [refundAmount, setRefundAmount] = useState('');
+  const [returnShippingLoss, setReturnShippingLoss] = useState('0');
+  const [returnItemSplits, setReturnItemSplits] = useState<Record<number, { restock_qty: number; damaged_qty: number; notes: string }>>({});
+
   const slipPrintRef = useRef<HTMLDivElement>(null);
   const invoicePrintRef = useRef<HTMLDivElement>(null);
 
@@ -136,6 +147,45 @@ function AdminOrderDetailPage() {
     },
   });
 
+  const processReturnMutation = useMutation({
+    mutationFn: async (payload: any) => {
+      const res = await axios.post(`/api/admin/orders/${id}/return`, payload);
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      toast.success(res.message || 'Order return processed and inventory updated!');
+      queryClient.invalidateQueries({ queryKey: ['admin-order-detail', id] });
+      queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-products'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-inventory-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-inventory-movements'] });
+      setIsReturnModalOpen(false);
+    },
+    onError: (err: any) => {
+      toast.error(err.response?.data?.message || 'Failed to process order return.');
+    },
+  });
+
+  const openReturnModal = () => {
+    if (!order) return;
+    const init: Record<number, { restock_qty: number; damaged_qty: number; notes: string }> = {};
+    (order.items || []).forEach((it: any) => {
+      init[it.id] = {
+        restock_qty: Number(it.quantity || 0),
+        damaged_qty: 0,
+        notes: '',
+      };
+    });
+    setReturnItemSplits(init);
+    setReturnType(order.source === 'flipkart' ? 'flipkart_return' : 'customer_return');
+    setReturnReason('');
+    setReturnNotes('');
+    setRefundStatus(order.payment_status === 'verified' ? 'pending' : 'none');
+    setRefundAmount(order.payment_status === 'verified' ? String(Number(order.total_amount || 0)) : '0');
+    setReturnShippingLoss('0');
+    setIsReturnModalOpen(true);
+  };
+
   const handleSaveVerification = (e: React.FormEvent) => {
     e.preventDefault();
     if (!callVerifiedCheck) {
@@ -184,6 +234,8 @@ function AdminOrderDetailPage() {
   }
 
   const isCancelled = order.status === 'cancelled';
+  const isReturned = order.status === 'returned';
+  const canProcessReturn = order.status === 'shipped' || order.status === 'delivered';
   const currentStepIndex = LIFECYCLE_STEPS.findIndex((s) => s.key === order.status);
   const totalItemsQty = (order.items || []).reduce((s: number, it: any) => s + Number(it.quantity || 0), 0);
   const cleanPhone = String(order.customer_phone || '').replace(/[^\d+]/g, '');
@@ -200,6 +252,8 @@ function AdminOrderDetailPage() {
       ? 'bg-indigo-100 text-indigo-900 border-indigo-200'
       : order.status === 'delivered'
       ? 'bg-emerald-100 text-emerald-900 border-emerald-200'
+      : order.status === 'returned'
+      ? 'bg-orange-100 text-orange-900 border-orange-200'
       : 'bg-rose-100 text-rose-900 border-rose-200';
 
   return (
@@ -288,7 +342,18 @@ function AdminOrderDetailPage() {
             <span>GST Tax Invoice</span>
           </button>
 
-          {order.status !== 'cancelled' && order.status !== 'delivered' && (
+          {canProcessReturn && (
+            <button
+              type="button"
+              onClick={openReturnModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-orange-200 bg-orange-50 text-xs font-bold text-orange-800 hover:bg-orange-100 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Process Return</span>
+            </button>
+          )}
+
+          {order.status !== 'cancelled' && order.status !== 'delivered' && order.status !== 'returned' && (
             <button
               type="button"
               onClick={() => setIsCancelModalOpen(true)}
@@ -301,7 +366,7 @@ function AdminOrderDetailPage() {
         </div>
       </div>
 
-      {/* 2. Order Progress Stepper (or Cancellation Notice) */}
+      {/* 2. Order Progress Stepper (or Cancellation / Return Notice) */}
       {isCancelled ? (
         <div className="p-4 rounded-2xl border border-rose-200 bg-rose-50 flex items-start gap-3">
           <Ban className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
@@ -312,6 +377,34 @@ function AdminOrderDetailPage() {
               {order.cancelled_at && ` • Cancelled on ${new Date(order.cancelled_at).toLocaleString('en-IN')}`}
             </p>
           </div>
+        </div>
+      ) : isReturned ? (
+        <div className="p-5 rounded-2xl border border-orange-200 bg-orange-50/90 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <RotateCcw className="w-5 h-5 text-orange-700 shrink-0" />
+              <h3 className="text-sm font-bold text-orange-950">
+                Order Returned ({String(order.return_type || 'customer_return').replace(/_/g, ' ').toUpperCase()})
+              </h3>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] font-bold">
+              <span className="px-2.5 py-1 rounded-full bg-white border border-orange-200 text-orange-800 uppercase">
+                Refund: {String(order.refund_status || 'none').replace(/_/g, ' ')}
+                {Number(order.refund_amount || 0) > 0 ? ` (₹${Number(order.refund_amount).toFixed(2)})` : ''}
+              </span>
+              {Number(order.return_shipping_loss || 0) > 0 && (
+                <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800">
+                  Return Loss: ₹{Number(order.return_shipping_loss).toFixed(2)}
+                </span>
+              )}
+            </div>
+          </div>
+          <p className="text-xs text-orange-900">
+            Reason: <strong>{order.return_reason || 'Returned'}</strong>
+            {order.return_notes ? ` — ${order.return_notes}` : ''}
+            {order.returned_at && ` • Processed on ${new Date(order.returned_at).toLocaleString('en-IN')}`}
+            {order.return_processor?.name && ` by ${order.return_processor.name}`}
+          </p>
         </div>
       ) : (
         <div className="bg-white rounded-2xl border border-gray-200/80 p-5 shadow-2xs">
@@ -388,6 +481,20 @@ function AdminOrderDetailPage() {
                           {item.variant_name || item.variant?.name || 'Standard Pack'}
                           {item.weight_grams ? ` • ${item.weight_grams}g` : ''}
                         </p>
+                        {(Number(item.returned_restock_quantity || 0) > 0 || Number(item.returned_damaged_quantity || 0) > 0) && (
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            {Number(item.returned_restock_quantity || 0) > 0 && (
+                              <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                +{item.returned_restock_quantity} Restocked to Shelf
+                              </span>
+                            )}
+                            {Number(item.returned_damaged_quantity || 0) > 0 && (
+                              <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold">
+                                {item.returned_damaged_quantity} Damaged Write-off
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 font-mono text-[11px] text-gray-600">
                         {item.sku || item.variant?.sku || 'N/A'}
@@ -1084,6 +1191,264 @@ function AdminOrderDetailPage() {
                 className="px-5 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 disabled:opacity-50"
               >
                 {updateStatusMutation.isPending ? 'Cancelling...' : 'Confirm Cancellation'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Return Inspection & Inventory Split Modal */}
+      {isReturnModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-gray-200 shadow-2xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-orange-600" />
+                  <span>Process Return &amp; Inspect Pouches</span>
+                </h3>
+                <p className="text-[11px] text-gray-500 mt-0.5">
+                  Split returned pouches between <strong>Sealed Restock</strong> (returns to shelf) and <strong>Damaged / Opened</strong> (write-off).
+                </p>
+              </div>
+              <button type="button" onClick={() => setIsReturnModalOpen(false)} className="p-1.5 rounded-lg hover:bg-gray-100">
+                <X className="w-4 h-4 text-gray-500" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-gray-700 block mb-1">Return Type *</label>
+                  <select
+                    value={returnType}
+                    onChange={(e) => setReturnType(e.target.value as any)}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs font-semibold bg-white"
+                  >
+                    <option value="customer_return">Customer Return</option>
+                    <option value="courier_rto">Courier RTO (Undelivered)</option>
+                    <option value="flipkart_return">Flipkart Return (RTO / SPF)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-semibold text-gray-700 block mb-1">Refund Status</label>
+                  <select
+                    value={refundStatus}
+                    onChange={(e) => setRefundStatus(e.target.value as any)}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs font-semibold bg-white"
+                  >
+                    <option value="none">No Refund Required</option>
+                    <option value="pending">Pending Refund</option>
+                    <option value="refunded">Refunded</option>
+                    <option value="partial_refund">Partial Refund</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-gray-700 block mb-1">Refund Amount (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={refundAmount}
+                    onChange={(e) => setRefundAmount(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-gray-700 block mb-1">Return Shipping / RTO Loss (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={returnShippingLoss}
+                    onChange={(e) => setReturnShippingLoss(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-gray-700 block mb-1">Return Reason *</label>
+                <input
+                  type="text"
+                  value={returnReason}
+                  onChange={(e) => setReturnReason(e.target.value)}
+                  placeholder="e.g., Customer refused COD / Damaged parcel / Quality complaint..."
+                  className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs"
+                />
+              </div>
+
+              {/* Per-Item Inspection Split */}
+              <div className="space-y-2.5 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-[#541B2B]">
+                    Pouch Inspection Split ({order.items?.length || 0} items)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: typeof returnItemSplits = {};
+                        (order.items || []).forEach((it: any) => {
+                          next[it.id] = { restock_qty: Number(it.quantity || 0), damaged_qty: 0, notes: '' };
+                        });
+                        setReturnItemSplits(next);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-bold hover:bg-emerald-100"
+                    >
+                      All Sealed → Restock
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: typeof returnItemSplits = {};
+                        (order.items || []).forEach((it: any) => {
+                          next[it.id] = { restock_qty: 0, damaged_qty: Number(it.quantity || 0), notes: '' };
+                        });
+                        setReturnItemSplits(next);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold hover:bg-rose-100"
+                    >
+                      All Damaged → Write Off
+                    </button>
+                  </div>
+                </div>
+
+                {(order.items || []).map((it: any) => {
+                  const split = returnItemSplits[it.id] || { restock_qty: 0, damaged_qty: 0, notes: '' };
+                  const orderedQty = Number(it.quantity || 0);
+                  const overLimit = split.restock_qty + split.damaged_qty > orderedQty;
+                  return (
+                    <div
+                      key={it.id}
+                      className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                        overLimit ? 'border-rose-400 bg-rose-50' : 'border-gray-200 bg-stone-50/70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-bold text-gray-900">{it.product_name}</p>
+                          <p className="text-[11px] text-gray-500">
+                            {it.variant_name || it.sku} • Shipped: <strong>{orderedQty}</strong> pouches
+                          </p>
+                        </div>
+                        {overLimit && (
+                          <span className="text-[10px] font-bold text-rose-700 bg-white px-2 py-0.5 rounded border border-rose-200">
+                            Exceeds {orderedQty}!
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-[11px] font-semibold text-emerald-700 block mb-1">
+                            Sealed → Restock (+Shelf)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max={orderedQty}
+                            value={split.restock_qty}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value || '0', 10) || 0);
+                              setReturnItemSplits((prev) => ({
+                                ...prev,
+                                [it.id]: { ...split, restock_qty: val },
+                              }));
+                            }}
+                            className="w-full px-3 py-1.5 rounded-xl border border-emerald-200 bg-white text-xs font-mono font-bold text-emerald-800"
+                          />
+                        </div>
+                        <div>
+                          <label className="text-[11px] font-semibold text-rose-700 block mb-1">
+                            Damaged / Opened (Write-off)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max={orderedQty}
+                            value={split.damaged_qty}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value || '0', 10) || 0);
+                              setReturnItemSplits((prev) => ({
+                                ...prev,
+                                [it.id]: { ...split, damaged_qty: val },
+                              }));
+                            }}
+                            className="w-full px-3 py-1.5 rounded-xl border border-rose-200 bg-white text-xs font-mono font-bold text-rose-800"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-gray-700 block mb-1">Inspection Notes (Optional)</label>
+                <textarea
+                  rows={2}
+                  value={returnNotes}
+                  onChange={(e) => setReturnNotes(e.target.value)}
+                  placeholder="Condition upon opening parcel, courier remarks..."
+                  className="w-full p-2.5 rounded-xl border border-gray-200 text-xs"
+                />
+              </div>
+
+              {(() => {
+                const sumRestock = Object.values(returnItemSplits).reduce((s, x) => s + Number(x.restock_qty || 0), 0);
+                const sumDamaged = Object.values(returnItemSplits).reduce((s, x) => s + Number(x.damaged_qty || 0), 0);
+                return (
+                  <div className="p-3 rounded-xl bg-[#F5EFE5] border border-[#E6DDD0] text-xs font-semibold text-[#541B2B]">
+                    Inventory Summary: Will add <strong>+{sumRestock} pouches</strong> back to Ready Shelf and log{' '}
+                    <strong>{sumDamaged} pouches</strong> as Damaged Write-off.
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className="px-6 py-4 border-t border-gray-100 flex justify-end gap-2 shrink-0 bg-gray-50/50">
+              <button
+                type="button"
+                onClick={() => setIsReturnModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-gray-200 bg-white text-xs font-semibold text-gray-600"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={processReturnMutation.isPending}
+                onClick={() => {
+                  if (!returnReason.trim()) {
+                    toast.error('Please enter the return reason.');
+                    return;
+                  }
+                  const itemsPayload = (order.items || []).map((it: any) => {
+                    const split = returnItemSplits[it.id] || { restock_qty: 0, damaged_qty: 0, notes: '' };
+                    return {
+                      order_item_id: it.id,
+                      restock_qty: Number(split.restock_qty || 0),
+                      damaged_qty: Number(split.damaged_qty || 0),
+                      notes: split.notes || undefined,
+                    };
+                  });
+                  processReturnMutation.mutate({
+                    return_type: returnType,
+                    return_reason: returnReason.trim(),
+                    return_notes: returnNotes.trim() || undefined,
+                    refund_status: refundStatus,
+                    refund_amount: Number(refundAmount || 0),
+                    return_shipping_loss: Number(returnShippingLoss || 0),
+                    items: itemsPayload,
+                  });
+                }}
+                className="px-5 py-2 rounded-xl bg-[#541B2B] text-white text-xs font-bold hover:bg-[#3f1420] disabled:opacity-50"
+              >
+                {processReturnMutation.isPending ? 'Processing Return...' : 'Confirm Return & Update Stock'}
               </button>
             </div>
           </div>
