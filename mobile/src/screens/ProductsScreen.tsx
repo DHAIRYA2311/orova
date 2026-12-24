@@ -4,7 +4,9 @@ import {
   Alert,
   FlatList,
   Image,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -13,10 +15,11 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, getApiBaseUrl } from '../lib/api';
+import { api, getApiBaseUrl, getAuthToken } from '../lib/api';
 import {
   Badge,
   Btn,
@@ -45,6 +48,7 @@ export function ProductsScreen() {
   const [shortDesc, setShortDesc] = useState('');
   const [primaryImage, setPrimaryImage] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [formError, setFormError] = useState('');
 
   // Initial variant fields when creating a new product
   const [initVariantName, setInitVariantName] = useState('100g Pouch');
@@ -82,10 +86,12 @@ export function ProductsScreen() {
     [productsData]
   );
 
-  const categories: any[] = useMemo(
-    () => categoriesData?.categories || categoriesData?.data || categoriesData || [],
-    [categoriesData]
-  );
+  const categories: any[] = useMemo(() => {
+    if (Array.isArray(categoriesData)) return categoriesData;
+    if (Array.isArray(categoriesData?.categories)) return categoriesData.categories;
+    if (Array.isArray(categoriesData?.data)) return categoriesData.data;
+    return [];
+  }, [categoriesData]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -112,10 +118,15 @@ export function ProductsScreen() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['mobile-products'] });
       queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      setFormError('');
       setProductModalOpen(false);
       Alert.alert('Saved', editingProduct ? 'Product updated.' : 'Product created.');
     },
-    onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Failed to save product.')),
+    onError: (err: any) => {
+      const msg = extractApiError(err, 'Failed to save product.');
+      setFormError(msg);
+      Alert.alert('Error', msg);
+    },
   });
 
   const addVariantMutation = useMutation({
@@ -155,6 +166,7 @@ export function ProductsScreen() {
   });
 
   const openCreateModal = () => {
+    setFormError('');
     setEditingProduct(null);
     setName('');
     setProductCode('');
@@ -172,6 +184,7 @@ export function ProductsScreen() {
   };
 
   const openEditModal = (p: any) => {
+    setFormError('');
     setEditingProduct(p);
     setName(p.name || '');
     setProductCode(p.product_code || '');
@@ -212,6 +225,7 @@ export function ProductsScreen() {
 
       const asset = result.assets[0];
       setUploadingPhoto(true);
+      setFormError('');
       const formData = new FormData();
       formData.append('image', {
         uri: asset.uri,
@@ -219,23 +233,39 @@ export function ProductsScreen() {
         type: asset.mimeType || 'image/jpeg',
       } as any);
 
-      const uploadRes = await api.post('/api/admin/media/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
+      const token = getAuthToken();
+      const uploadResp = await fetch(`${getApiBaseUrl()}/api/admin/media/upload`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: formData,
       });
 
-      if (uploadRes.data?.url) {
-        setPrimaryImage(uploadRes.data.url);
+      const uploadJson = await uploadResp.json().catch(() => ({}));
+      if (!uploadResp.ok) {
+        throw new Error(uploadJson?.message || `Photo upload failed (${uploadResp.status})`);
+      }
+
+      if (uploadJson?.url) {
+        setPrimaryImage(uploadJson.url);
       }
     } catch (err: any) {
-      Alert.alert('Upload Failed', extractApiError(err, 'Could not upload photo.'));
+      const msg = extractApiError(err, err?.message || 'Could not upload photo.');
+      setFormError(msg);
+      Alert.alert('Upload Failed', msg);
     } finally {
       setUploadingPhoto(false);
     }
   };
 
   const handleSaveProduct = () => {
+    setFormError('');
     if (!name.trim()) {
-      Alert.alert('Required', 'Product name is required.');
+      const msg = 'Product name is required.';
+      setFormError(msg);
+      Alert.alert('Required', msg);
       return;
     }
 
@@ -249,14 +279,32 @@ export function ProductsScreen() {
       primary_image: primaryImage.trim() || null,
     };
 
-    if (!editingProduct && initWeightGrams && Number(initWeightGrams) > 0) {
+    if (!editingProduct) {
+      const parsedWeight = parseInt(initWeightGrams.replace(/[^\d]/g, ''), 10);
+      const parsedMrp = parseFloat(initMrp);
+      const parsedSelling = parseFloat(initSelling);
+      const parsedStock = parseInt(initStock.replace(/[^\d]/g, ''), 10);
+
+      if (!parsedWeight || parsedWeight < 1) {
+        const msg = 'Default Pouch Variant Weight (g) must be at least 1.';
+        setFormError(msg);
+        Alert.alert('Invalid Weight', msg);
+        return;
+      }
+      if (Number.isNaN(parsedSelling) || parsedSelling < 0) {
+        const msg = 'Please enter a valid Selling Price.';
+        setFormError(msg);
+        Alert.alert('Invalid Price', msg);
+        return;
+      }
+
       body.variants = [
         {
-          name: initVariantName.trim() || `${initWeightGrams}g Pouch`,
-          weight_grams: Number(initWeightGrams),
-          mrp: Number(initMrp || 0),
-          selling_price: Number(initSelling || 0),
-          stock_quantity: Number(initStock || 0),
+          name: initVariantName.trim() || `${parsedWeight}g Pouch`,
+          weight_grams: parsedWeight,
+          mrp: Number.isNaN(parsedMrp) || parsedMrp < 0 ? parsedSelling : parsedMrp,
+          selling_price: parsedSelling,
+          stock_quantity: Number.isNaN(parsedStock) || parsedStock < 0 ? 0 : parsedStock,
         },
       ];
     }
@@ -387,17 +435,24 @@ export function ProductsScreen() {
 
       {/* Add / Edit Product Modal */}
       <Modal visible={productModalOpen} animationType="slide" onRequestClose={() => setProductModalOpen(false)}>
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>
-              {editingProduct ? `Edit: ${editingProduct.name}` : 'Create New Product'}
-            </Text>
-            <Pressable onPress={() => setProductModalOpen(false)}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
+        <SafeAreaView style={styles.modalScreen} edges={['top', 'bottom']}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {editingProduct ? `Edit: ${editingProduct.name}` : 'Create New Product'}
+              </Text>
+              <Pressable onPress={() => setProductModalOpen(false)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={24} color={COLORS.charcoal} />
+              </Pressable>
+            </View>
 
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+            <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+              {formError ? (
+                <View style={styles.errorBanner}>
+                  <Ionicons name="alert-circle" size={16} color={COLORS.rose} />
+                  <Text style={styles.errorBannerText}>{formError}</Text>
+                </View>
+              ) : null}
             {/* Photo Capture / Gallery Upload */}
             <Text style={styles.sectionLabel}>Product Photo</Text>
             <View style={styles.photoBox}>
@@ -499,13 +554,14 @@ export function ProductsScreen() {
               loading={saveProductMutation.isPending}
               style={{ marginTop: 8 }}
             />
-          </ScrollView>
-        </View>
+            </ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
       </Modal>
 
       {/* Variants Sheet Modal */}
       <Modal visible={Boolean(variantsProduct)} animationType="slide" onRequestClose={() => setVariantsProduct(null)}>
-        <View style={styles.modalScreen}>
+        <SafeAreaView style={styles.modalScreen} edges={['top', 'bottom']}>
           <View style={styles.modalHeader}>
             <Text style={styles.modalTitle} numberOfLines={1}>
               Variants — {variantsProduct?.name}
@@ -585,7 +641,7 @@ export function ProductsScreen() {
               />
             </View>
           </ScrollView>
-        </View>
+        </SafeAreaView>
       </Modal>
     </View>
   );
@@ -681,7 +737,24 @@ const styles = StyleSheet.create({
   modalScreen: {
     flex: 1,
     backgroundColor: COLORS.bg,
-    paddingTop: 44,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: COLORS.roseBg,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
+  errorBannerText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.rose,
   },
   modalHeader: {
     flexDirection: 'row',

@@ -58,6 +58,10 @@ export function getApiBaseUrl(): string {
   return currentApiUrl;
 }
 
+export function getAuthToken(): string | null {
+  return currentToken;
+}
+
 export function setOnUnauthorized(cb: (() => void) | null) {
   onUnauthorizedCallback = cb;
 }

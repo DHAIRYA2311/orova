@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -238,9 +238,9 @@ export function SelectPickerField({
       <Pressable
         onPress={() => {
           setQ('');
-          setOpen(true);
+          setOpen((prev) => !prev);
         }}
-        style={styles.selectTrigger}
+        style={[styles.selectTrigger, open && { borderColor: COLORS.burgundy }]}
       >
         <View style={{ flex: 1, paddingRight: 8 }}>
           <Text
@@ -258,38 +258,35 @@ export function SelectPickerField({
         {loading ? (
           <ActivityIndicator size="small" color={COLORS.burgundy} />
         ) : (
-          <Ionicons name="chevron-down" size={16} color={COLORS.muted} />
+          <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={16} color={COLORS.muted} />
         )}
       </Pressable>
 
-      <Modal visible={open} animationType="slide" transparent onRequestClose={() => setOpen(false)}>
-        <View style={styles.sheetBackdrop}>
-          <View style={styles.sheetBox}>
-            <View style={styles.sheetHeader}>
-              <Text style={styles.sheetTitle}>{label || 'Select Option'}</Text>
-              <Pressable onPress={() => setOpen(false)} style={{ padding: 4 }}>
-                <Ionicons name="close" size={22} color={COLORS.charcoal} />
-              </Pressable>
-            </View>
-            <View style={styles.searchBar}>
-              <Ionicons name="search" size={16} color={COLORS.subtle} />
+      {open ? (
+        <View style={styles.inlineDropdown}>
+          {options.length > 5 ? (
+            <View style={styles.inlineSearchBar}>
+              <Ionicons name="search" size={15} color={COLORS.subtle} />
               <TextInput
                 value={q}
                 onChangeText={setQ}
-                placeholder="Search..."
+                placeholder="Filter options..."
                 placeholderTextColor={COLORS.subtle}
                 style={styles.searchInput}
-                autoFocus={false}
               />
             </View>
-            <FlatList
-              data={filtered}
-              keyExtractor={(item) => String(item.value)}
-              keyboardShouldPersistTaps="handled"
-              renderItem={({ item }) => {
+          ) : null}
+          <ScrollView nestedScrollEnabled style={{ maxHeight: 220 }} keyboardShouldPersistTaps="handled">
+            {filtered.length === 0 ? (
+              <Text style={{ textAlign: 'center', color: COLORS.muted, paddingVertical: 18, fontSize: 12 }}>
+                No matching items found.
+              </Text>
+            ) : (
+              filtered.map((item) => {
                 const isSelected = String(item.value) === String(value);
                 return (
                   <Pressable
+                    key={String(item.value)}
                     onPress={() => {
                       onSelect(item.value);
                       setOpen(false);
@@ -305,23 +302,16 @@ export function SelectPickerField({
                       >
                         {item.label}
                       </Text>
-                      {item.subtitle ? (
-                        <Text style={styles.optionSub}>{item.subtitle}</Text>
-                      ) : null}
+                      {item.subtitle ? <Text style={styles.optionSub}>{item.subtitle}</Text> : null}
                     </View>
-                    {isSelected && <Ionicons name="checkmark-circle" size={18} color={COLORS.burgundy} />}
+                    {isSelected ? <Ionicons name="checkmark-circle" size={18} color={COLORS.burgundy} /> : null}
                   </Pressable>
                 );
-              }}
-              ListEmptyComponent={
-                <Text style={{ textAlign: 'center', color: COLORS.muted, paddingVertical: 28 }}>
-                  No matching items found.
-                </Text>
-              }
-            />
-          </View>
+              })
+            )}
+          </ScrollView>
         </View>
-      </Modal>
+      ) : null}
     </View>
   );
 }
@@ -514,6 +504,29 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.muted,
     marginTop: 1,
+  },
+  inlineDropdown: {
+    marginTop: 6,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.burgundy,
+    borderRadius: 12,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 4,
+  },
+  inlineSearchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    margin: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    backgroundColor: '#F3F4F6',
+    borderRadius: 10,
   },
   sheetBackdrop: {
     flex: 1,
