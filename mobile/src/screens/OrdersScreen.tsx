@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import { WebView } from 'react-native-webview';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, getApiBaseUrl } from '../lib/api';
 import {
@@ -53,6 +54,13 @@ function getOrderStatusTone(status: string): 'emerald' | 'amber' | 'orange' | 'i
   }
 }
 
+function getFlipkartEkartTrackUrl(order: any): string | null {
+  if (order?.source !== 'flipkart' || order?.status !== 'shipped') return null;
+  const awb = String(order?.tracking_number || '').trim();
+  if (!awb) return null;
+  return `https://ekartlogistics.com/ekartlogistics-web/shipmenttrack/${encodeURIComponent(awb)}`;
+}
+
 export function OrdersScreen() {
   const queryClient = useQueryClient();
   const apiBase = getApiBaseUrl();
@@ -74,8 +82,12 @@ export function OrdersScreen() {
   const [scanMatchSearch, setScanMatchSearch] = useState('');
   const [scanDispatchedCount, setScanDispatchedCount] = useState(0);
 
-  // Order Detail Modal
+  // Order Detail Modal & Ekart Live Tracking WebView
   const [activeOrder, setActiveOrder] = useState<any | null>(null);
+  const [listTrackOrder, setListTrackOrder] = useState<{ orderNumber: string; url: string } | null>(null);
+  const [detailTrackUrl, setDetailTrackUrl] = useState<string | null>(null);
+  const [webViewKey, setWebViewKey] = useState(1);
+  const [webLoading, setWebLoading] = useState(true);
   const [inlineLabelCam, setInlineLabelCam] = useState(false);
   const [utrRef, setUtrRef] = useState('');
   const [courierPartner, setCourierPartner] = useState('Delhivery');
@@ -284,6 +296,7 @@ export function OrdersScreen() {
   const openOrder = async (order: any) => {
     setReturnMode(false);
     setInlineLabelCam(false);
+    setDetailTrackUrl(null);
     setActiveOrder(order);
     setUtrRef(order.payment_reference_id || '');
     setCourierPartner(order.courier_partner || 'Delhivery');
@@ -488,6 +501,25 @@ export function OrdersScreen() {
                 {(o.items || []).length} items • {formatDateTime(o.created_at)}
               </Text>
             </View>
+            {(() => {
+              const ekartUrl = getFlipkartEkartTrackUrl(o);
+              if (!ekartUrl) return null;
+              return (
+                <View style={{ marginTop: 8 }}>
+                  <Btn
+                    title={`Track Ekart (${o.tracking_number})`}
+                    icon="navigate-outline"
+                    variant="secondary"
+                    compact
+                    onPress={() => {
+                      setWebLoading(true);
+                      setWebViewKey((k) => k + 1);
+                      setListTrackOrder({ orderNumber: o.order_number, url: ekartUrl });
+                    }}
+                  />
+                </View>
+              );
+            })()}
           </Card>
         )}
         ListEmptyComponent={
@@ -500,8 +532,68 @@ export function OrdersScreen() {
       />
 
       {/* Order Detail Modal */}
-      <Modal visible={Boolean(activeOrder)} animationType="slide" onRequestClose={() => setActiveOrder(null)}>
+      <Modal
+        visible={Boolean(activeOrder)}
+        animationType="slide"
+        onRequestClose={() => {
+          if (detailTrackUrl) {
+            setDetailTrackUrl(null);
+          } else {
+            setActiveOrder(null);
+          }
+        }}
+      >
         <View style={styles.modalScreen}>
+          {detailTrackUrl ? (
+            <View style={{ flex: 1 }}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>Live Ekart Tracking</Text>
+                  <Text style={{ fontSize: 11, color: COLORS.muted }} numberOfLines={1}>
+                    {activeOrder?.order_number} • {activeOrder?.tracking_number}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                  <Pressable
+                    onPress={() => {
+                      setWebLoading(true);
+                      setWebViewKey((k) => k + 1);
+                    }}
+                    style={{ padding: 4 }}
+                  >
+                    <Ionicons name="refresh" size={20} color={COLORS.burgundy} />
+                  </Pressable>
+                  <Pressable onPress={() => Linking.openURL(detailTrackUrl)} style={{ padding: 4 }}>
+                    <Ionicons name="open-outline" size={20} color={COLORS.burgundy} />
+                  </Pressable>
+                  <Pressable onPress={() => setDetailTrackUrl(null)} style={{ padding: 4 }}>
+                    <Ionicons name="close" size={24} color={COLORS.charcoal} />
+                  </Pressable>
+                </View>
+              </View>
+              <View style={{ flex: 1, backgroundColor: '#fff' }}>
+                {webLoading ? (
+                  <View style={styles.webLoadingStrip}>
+                    <ActivityIndicator size="small" color={COLORS.burgundy} />
+                    <Text style={{ fontSize: 11, color: COLORS.burgundy, fontWeight: '700' }}>
+                      Loading Ekart Live Tracking...
+                    </Text>
+                  </View>
+                ) : null}
+                <WebView
+                  key={webViewKey}
+                  source={{ uri: detailTrackUrl }}
+                  onLoadStart={() => setWebLoading(true)}
+                  onLoadEnd={() => setWebLoading(false)}
+                  startInLoadingState
+                  javaScriptEnabled
+                  domStorageEnabled
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </View>
+          ) : (
+          <>
           <View style={styles.modalHeader}>
             <View style={{ flex: 1 }}>
               <Text style={styles.modalTitle}>{activeOrder?.order_number}</Text>
@@ -767,7 +859,25 @@ export function OrdersScreen() {
 
                 {activeOrder.status === 'shipped' && !returnMode && (
                   <Card>
-                    <Text style={styles.sectionLbl}>Next Step: Complete Delivery</Text>
+                    <Text style={styles.sectionLbl}>In Transit &amp; Delivery</Text>
+                    {(() => {
+                      const ekartUrl = getFlipkartEkartTrackUrl(activeOrder);
+                      if (!ekartUrl) return null;
+                      return (
+                        <View style={{ marginBottom: 10 }}>
+                          <Btn
+                            title={`Live Ekart Tracking (${activeOrder.tracking_number})`}
+                            icon="navigate-outline"
+                            variant="secondary"
+                            onPress={() => {
+                              setWebLoading(true);
+                              setWebViewKey((k) => k + 1);
+                              setDetailTrackUrl(ekartUrl);
+                            }}
+                          />
+                        </View>
+                      );
+                    })()}
                     <Btn
                       title="Mark as Delivered"
                       icon="checkmark-circle-outline"
@@ -992,6 +1102,8 @@ export function OrdersScreen() {
               </>
             ) : null}
           </ScrollView>
+          </>
+          )}
         </View>
       </Modal>
 
@@ -1086,6 +1198,65 @@ export function OrdersScreen() {
         onClose={() => setScannerOpen(false)}
         onScanned={handleQrScanned}
       />
+
+      {/* Quick In-App Ekart WebView Modal from Orders List */}
+      <Modal
+        visible={Boolean(listTrackOrder)}
+        animationType="slide"
+        onRequestClose={() => setListTrackOrder(null)}
+      >
+        <View style={styles.modalScreen}>
+          <View style={styles.modalHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.modalTitle}>Live Ekart Tracking</Text>
+              <Text style={{ fontSize: 11, color: COLORS.muted }} numberOfLines={1}>
+                {listTrackOrder?.orderNumber}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Pressable
+                onPress={() => {
+                  setWebLoading(true);
+                  setWebViewKey((k) => k + 1);
+                }}
+                style={{ padding: 4 }}
+              >
+                <Ionicons name="refresh" size={20} color={COLORS.burgundy} />
+              </Pressable>
+              {listTrackOrder?.url ? (
+                <Pressable onPress={() => Linking.openURL(listTrackOrder.url)} style={{ padding: 4 }}>
+                  <Ionicons name="open-outline" size={20} color={COLORS.burgundy} />
+                </Pressable>
+              ) : null}
+              <Pressable onPress={() => setListTrackOrder(null)} style={{ padding: 4 }}>
+                <Ionicons name="close" size={24} color={COLORS.charcoal} />
+              </Pressable>
+            </View>
+          </View>
+          <View style={{ flex: 1, backgroundColor: '#fff' }}>
+            {webLoading ? (
+              <View style={styles.webLoadingStrip}>
+                <ActivityIndicator size="small" color={COLORS.burgundy} />
+                <Text style={{ fontSize: 11, color: COLORS.burgundy, fontWeight: '700' }}>
+                  Loading Ekart Live Tracking...
+                </Text>
+              </View>
+            ) : null}
+            {listTrackOrder?.url ? (
+              <WebView
+                key={webViewKey}
+                source={{ uri: listTrackOrder.url }}
+                onLoadStart={() => setWebLoading(true)}
+                onLoadEnd={() => setWebLoading(false)}
+                startInLoadingState
+                javaScriptEnabled
+                domStorageEnabled
+                style={{ flex: 1 }}
+              />
+            ) : null}
+          </View>
+        </View>
+      </Modal>
 
       {/* Continuous Rapid Scan-to-Dispatch Modal */}
       <Modal
@@ -1445,5 +1616,15 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
+  },
+  webLoadingStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: COLORS.cream,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.creamBorder,
   },
 });

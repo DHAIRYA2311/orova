@@ -337,9 +337,13 @@ class AdminOrderController extends Controller
             } elseif ($newStatus === 'shipped') {
                 $order->status = 'shipped';
                 $order->shipped_at = now();
-                $order->courier_partner = $request->courier_partner ?: $order->courier_partner ?: 'Delhivery';
+                $defaultCourier = $order->source === 'flipkart' ? 'Ekart Logistics' : 'Delhivery';
+                $order->courier_partner = $request->courier_partner ?: $order->courier_partner ?: $defaultCourier;
                 $order->tracking_number = $request->tracking_number ?: $order->tracking_number ?: \App\Services\DocumentNumberService::generateShipmentId();
                 $order->tracking_url = $request->tracking_url ?: $order->tracking_url;
+                if ($order->source === 'flipkart' && empty($order->tracking_url) && !empty($order->tracking_number)) {
+                    $order->tracking_url = 'https://ekartlogistics.com/ekartlogistics-web/shipmenttrack/' . rawurlencode((string) $order->tracking_number);
+                }
                 $order->save();
 
                 $order->logStatusTransition(
@@ -1072,9 +1076,13 @@ class AdminOrderController extends Controller
                 }
 
                 $order->tracking_number = $raw;
+                $defaultCourier = $order->source === 'flipkart' ? 'Ekart Logistics' : 'Delhivery';
                 $order->courier_partner = $request->filled('courier_partner')
                     ? trim((string) $request->input('courier_partner'))
-                    : ($order->courier_partner ?: 'Delhivery');
+                    : ($order->courier_partner ?: $defaultCourier);
+                if ($order->source === 'flipkart' && empty($order->tracking_url)) {
+                    $order->tracking_url = 'https://ekartlogistics.com/ekartlogistics-web/shipmenttrack/' . rawurlencode((string) $order->tracking_number);
+                }
                 $order->status = 'shipped';
                 $order->packed_at = $order->packed_at ?: now();
                 $order->shipped_at = now();
@@ -1142,11 +1150,15 @@ class AdminOrderController extends Controller
                     ], 422);
                 }
 
+                $defaultCourier = $matched->source === 'flipkart' ? 'Ekart Logistics' : 'Delhivery';
                 $matched->courier_partner = $request->filled('courier_partner')
                     ? trim((string) $request->input('courier_partner'))
-                    : ($matched->courier_partner ?: 'Delhivery');
+                    : ($matched->courier_partner ?: $defaultCourier);
                 if (! $matched->tracking_number) {
                     $matched->tracking_number = \App\Services\DocumentNumberService::generateShipmentId();
+                }
+                if ($matched->source === 'flipkart' && empty($matched->tracking_url) && !empty($matched->tracking_number)) {
+                    $matched->tracking_url = 'https://ekartlogistics.com/ekartlogistics-web/shipmenttrack/' . rawurlencode((string) $matched->tracking_number);
                 }
                 $matched->status = 'shipped';
                 $matched->packed_at = $matched->packed_at ?: now();

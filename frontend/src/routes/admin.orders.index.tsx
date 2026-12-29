@@ -46,6 +46,13 @@ export const Route = createFileRoute('/admin/orders/')({
 
 type OrderStatus = 'all' | 'pending_verification' | 'confirmed' | 'packed' | 'shipped' | 'delivered' | 'returned' | 'cancelled';
 
+function getFlipkartEkartTrackUrl(order: any): string | null {
+  if (order?.source !== 'flipkart' || order?.status !== 'shipped') return null;
+  const awb = String(order?.tracking_number || '').trim();
+  if (!awb) return null;
+  return `https://ekartlogistics.com/ekartlogistics-web/shipmenttrack/${encodeURIComponent(awb)}`;
+}
+
 function AdminOrdersPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -719,6 +726,23 @@ function AdminOrdersPage() {
                               <span>Ship Parcel</span>
                             </Link>
                           )}
+
+                          {(() => {
+                            const ekartUrl = getFlipkartEkartTrackUrl(o);
+                            if (!ekartUrl) return null;
+                            return (
+                              <a
+                                href={ekartUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2.5 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-bold hover:bg-indigo-100 transition-colors shadow-2xs inline-flex items-center gap-1"
+                                title={`Track ${o.tracking_number} live on Ekart`}
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>Track Ekart</span>
+                              </a>
+                            );
+                          })()}
 
                           <button
                             onClick={() => {

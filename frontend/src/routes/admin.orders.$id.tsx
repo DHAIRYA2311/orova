@@ -239,6 +239,10 @@ function AdminOrderDetailPage() {
   const isCancelled = order.status === 'cancelled';
   const isReturned = order.status === 'returned';
   const canProcessReturn = order.status === 'shipped' || order.status === 'delivered';
+  const flipkartEkartUrl =
+    order.source === 'flipkart' && order.status === 'shipped' && String(order.tracking_number || '').trim()
+      ? `https://ekartlogistics.com/ekartlogistics-web/shipmenttrack/${encodeURIComponent(String(order.tracking_number).trim())}`
+      : null;
   const currentStepIndex = LIFECYCLE_STEPS.findIndex((s) => s.key === order.status);
   const totalItemsQty = (order.items || []).reduce((s: number, it: any) => s + Number(it.quantity || 0), 0);
   const cleanPhone = String(order.customer_phone || '').replace(/[^\d+]/g, '');
@@ -850,15 +854,33 @@ function AdminOrderDetailPage() {
                 <p className="text-xs text-gray-600">
                   AWB / Tracking #: <strong className="font-mono text-gray-900">{order.tracking_number}</strong>
                 </p>
+                {flipkartEkartUrl && (
+                  <p className="text-[11px] text-indigo-700">
+                    Flipkart Ekart live portal opens in a dedicated tab (Ekart restricts embedded iframes).
+                  </p>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => updateStatusMutation.mutate({ status: 'delivered' })}
-                disabled={updateStatusMutation.isPending}
-                className="shrink-0 px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors shadow-sm"
-              >
-                {updateStatusMutation.isPending ? 'Updating...' : 'Mark Package as Delivered'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {flipkartEkartUrl && (
+                  <a
+                    href={flipkartEkartUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition-colors shadow-sm"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Track Live on Ekart</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => updateStatusMutation.mutate({ status: 'delivered' })}
+                  disabled={updateStatusMutation.isPending}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors shadow-sm"
+                >
+                  {updateStatusMutation.isPending ? 'Updating...' : 'Mark Package as Delivered'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -1072,7 +1094,7 @@ function AdminOrderDetailPage() {
               )}
             </div>
 
-            <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-[11px]">
+            <div className="pt-2 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <Link
                 to={`/verify/invoice/${order.id}`}
                 target="_blank"
@@ -1081,6 +1103,17 @@ function AdminOrderDetailPage() {
                 <ShieldCheck className="w-3.5 h-3.5" />
                 <span>Public Invoice Verify Link</span>
               </Link>
+              {flipkartEkartUrl && (
+                <a
+                  href={flipkartEkartUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-indigo-700 font-bold hover:underline inline-flex items-center gap-1"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Ekart Shipment Track</span>
+                </a>
+              )}
             </div>
           </div>
         </div>
