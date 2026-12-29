@@ -312,12 +312,26 @@ class AdminOrderController extends Controller
             } elseif ($newStatus === 'packed') {
                 $order->status = 'packed';
                 $order->packed_at = now();
+                if ($request->filled('courier_partner')) {
+                    $order->courier_partner = trim((string) $request->courier_partner);
+                }
+                if ($request->filled('tracking_number')) {
+                    $order->tracking_number = trim((string) $request->tracking_number);
+                }
+                if ($request->filled('tracking_url')) {
+                    $order->tracking_url = trim((string) $request->tracking_url);
+                }
                 $order->save();
+
+                $packNote = $request->notes ?: 'Pouches inspected and sealed into protective shipping parcel.';
+                if ($order->tracking_number) {
+                    $packNote .= " Label AWB: {$order->tracking_number}" . ($order->courier_partner ? " ({$order->courier_partner})" : '') . '.';
+                }
 
                 $order->logStatusTransition(
                     'packed',
                     'order_packed',
-                    $request->notes ?: "Pouches inspected and sealed into protective shipping parcel.",
+                    $packNote,
                     $user ? $user->id : null
                 );
             } elseif ($newStatus === 'shipped') {
@@ -994,5 +1008,209 @@ class AdminOrderController extends Controller
                 'phone' => $profile['support_phone'],
             ],
         ]);
+    }
+
+    /**
+     * Scan / Type Barcode to Dispatch:
+     * - Matches existing tracking_number, order_number, external_order_id, or Packing Slip QR verify URL
+     * - If order is confirmed/packed -> transitions immediately to 'shipped'
+     * - If new courier tracking ID isn't attached yet -> returns 'needs_order_match' with pending packed/confirmed orders
+     * - If order_id is provided -> attaches scanned tracking ID to that order & marks 'shipped'
+     */
+    public function scanDispatch(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'code' => 'required|string|max:250',
+            'order_id' => 'nullable|integer|exists:orders,id',
+            'courier_partner' => 'nullable|string|max:100',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+            ], 422);
+        }
+
+        $raw = trim((string) $request->input('code'));
+        $tokens = [$raw];
+
+        if (str_contains($raw, '|')) {
+            foreach (explode('|', $raw) as $part) {
+                $p = trim($part);
+                if ($p !== '') {
+                    $tokens[] = $p;
+                }
+            }
+        }
+        if (preg_match('~/(?:verify/invoice|orders)/([^/?#\s]+)~i', $raw, $m)) {
+            $tokens[] = trim($m[1]);
+        }
+        $tokens = array_values(array_unique(array_filter($tokens)));
+
+        $user = auth()->user();
+
+        return DB::transaction(function () use ($request, $raw, $tokens, $user) {
+            if ($request->filled('order_id')) {
+                $order = Order::with(['items.variant'])->lockForUpdate()->findOrFail((int) $request->input('order_id'));
+
+                if (! in_array($order->status, ['confirmed', 'packed'])) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Order {$order->order_number} cannot be dispatched from status '{$order->status}'.",
+                    ], 422);
+                }
+
+                $conflict = Order::where('tracking_number', $raw)
+                    ->where('id', '!=', $order->id)
+                    ->first();
+                if ($conflict) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Tracking ID {$raw} is already assigned to order {$conflict->order_number}.",
+                    ], 422);
+                }
+
+                $order->tracking_number = $raw;
+                $order->courier_partner = $request->filled('courier_partner')
+                    ? trim((string) $request->input('courier_partner'))
+                    : ($order->courier_partner ?: 'Delhivery');
+                $order->status = 'shipped';
+                $order->packed_at = $order->packed_at ?: now();
+                $order->shipped_at = now();
+                $order->save();
+
+                $order->logStatusTransition(
+                    'shipped',
+                    'order_scan_dispatched',
+                    "Barcode scan dispatched via {$order->courier_partner}. Tracking #: {$order->tracking_number}.",
+                    $user ? $user->id : null
+                );
+
+                \App\Services\SecurityService::logAudit(
+                    'order.scan_dispatched',
+                    'orders',
+                    "Order {$order->order_number} assigned AWB {$order->tracking_number} & dispatched via scan",
+                    $user,
+                    [
+                        'severity' => 'info',
+                        'target_type' => 'order',
+                        'target_id' => $order->id,
+                        'target_label' => $order->order_number,
+                        'request' => $request,
+                    ]
+                );
+
+                return response()->json([
+                    'success' => true,
+                    'status' => 'dispatched',
+                    'message' => "Dispatched {$order->order_number} ({$order->customer_name}) • AWB: {$order->tracking_number}",
+                    'order' => $order->fresh(['items.variant', 'returnProcessor:id,name', 'statusLogs.user:id,name']),
+                ]);
+            }
+
+            // Look up order by tracking_number, order_number, external_order_id, or invoice/id token
+            $matched = Order::with(['items.variant'])
+                ->where(function ($q) use ($tokens) {
+                    $q->whereIn('tracking_number', $tokens)
+                      ->orWhereIn('order_number', $tokens)
+                      ->orWhereIn('external_order_id', $tokens);
+
+                    $numericIds = array_values(array_filter($tokens, fn ($t) => ctype_digit((string) $t)));
+                    if (! empty($numericIds)) {
+                        $q->orWhereIn('id', array_map('intval', $numericIds));
+                    }
+                })
+                ->lockForUpdate()
+                ->orderByRaw("CASE WHEN status = 'packed' THEN 0 WHEN status = 'confirmed' THEN 1 ELSE 2 END")
+                ->first();
+
+            if ($matched) {
+                if (in_array($matched->status, ['shipped', 'delivered'])) {
+                    return response()->json([
+                        'success' => true,
+                        'status' => 'already_processed',
+                        'message' => "{$matched->order_number} ({$matched->customer_name}) is already marked {$matched->status}.",
+                        'order' => $matched,
+                    ]);
+                }
+
+                if (! in_array($matched->status, ['confirmed', 'packed'])) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Order {$matched->order_number} is '{$matched->status}' and cannot be dispatched yet.",
+                    ], 422);
+                }
+
+                $matched->courier_partner = $request->filled('courier_partner')
+                    ? trim((string) $request->input('courier_partner'))
+                    : ($matched->courier_partner ?: 'Delhivery');
+                if (! $matched->tracking_number) {
+                    $matched->tracking_number = \App\Services\DocumentNumberService::generateShipmentId();
+                }
+                $matched->status = 'shipped';
+                $matched->packed_at = $matched->packed_at ?: now();
+                $matched->shipped_at = now();
+                $matched->save();
+
+                $matched->logStatusTransition(
+                    'shipped',
+                    'order_scan_dispatched',
+                    "Dispatched via barcode scan ({$matched->courier_partner}, AWB: {$matched->tracking_number}).",
+                    $user ? $user->id : null
+                );
+
+                \App\Services\SecurityService::logAudit(
+                    'order.scan_dispatched',
+                    'orders',
+                    "Order {$matched->order_number} auto-dispatched via scan ({$raw})",
+                    $user,
+                    [
+                        'severity' => 'info',
+                        'target_type' => 'order',
+                        'target_id' => $matched->id,
+                        'target_label' => $matched->order_number,
+                        'request' => $request,
+                    ]
+                );
+
+                return response()->json([
+                    'success' => true,
+                    'status' => 'dispatched',
+                    'message' => "Dispatched {$matched->order_number} ({$matched->customer_name}) • AWB: {$matched->tracking_number}",
+                    'order' => $matched->fresh(['items.variant', 'returnProcessor:id,name', 'statusLogs.user:id,name']),
+                ]);
+            }
+
+            // Unknown courier tracking sticker -> return awaiting dispatch orders for 1-tap attach & dispatch
+            $candidates = Order::with(['items:id,order_id,product_name,variant_name,quantity'])
+                ->whereIn('status', ['packed', 'confirmed'])
+                ->orderByRaw("CASE WHEN status = 'packed' THEN 0 ELSE 1 END")
+                ->orderByDesc('id')
+                ->limit(30)
+                ->get([
+                    'id',
+                    'order_number',
+                    'external_order_id',
+                    'customer_name',
+                    'customer_phone',
+                    'shipping_city',
+                    'shipping_pincode',
+                    'courier_partner',
+                    'tracking_number',
+                    'total_amount',
+                    'status',
+                    'source',
+                    'created_at',
+                ]);
+
+            return response()->json([
+                'success' => true,
+                'status' => 'needs_order_match',
+                'scanned_code' => $raw,
+                'candidates' => $candidates,
+                'message' => "Tracking ID '{$raw}' not linked to an order yet. Select an awaiting order below to attach & dispatch.",
+            ]);
+        });
     }
 }

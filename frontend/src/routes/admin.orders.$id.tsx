@@ -26,10 +26,12 @@ import {
   History,
   ExternalLink,
   RotateCcw,
+  QrCode,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ShippingSlipDocument } from '@/components/print/ShippingSlipDocument';
 import { TaxInvoiceDocument } from '@/components/print/TaxInvoiceDocument';
+import { BarcodeScanModal } from '@/components/admin/BarcodeScanModal';
 import { printDocumentElement } from '@/lib/printDocument';
 
 export const Route = createFileRoute('/admin/orders/$id')({
@@ -77,6 +79,7 @@ function AdminOrderDetailPage() {
   const [courierPartner, setCourierPartner] = useState('Delhivery');
   const [trackingNumber, setTrackingNumber] = useState('');
   const [trackingUrl, setTrackingUrl] = useState('');
+  const [webcamScanMode, setWebcamScanMode] = useState<'pack' | 'ship' | null>(null);
 
   // Modals State
   const [isPackingSlipOpen, setIsPackingSlipOpen] = useState(false);
@@ -673,23 +676,78 @@ function AdminOrderDetailPage() {
           )}
 
           {order.status === 'confirmed' && (
-            <div className="bg-white rounded-2xl border border-blue-200 p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h3 className="font-bold text-sm text-blue-950 flex items-center gap-2">
-                  <Package className="w-4 h-4 text-blue-600" />
-                  <span>Ready for Warehouse Packaging</span>
-                </h3>
-                <p className="text-xs text-gray-600">
-                  Print the Shipping Slip, pack the dehydrated pouches into a protective parcel box, and mark as packed.
-                </p>
+            <div className="bg-white rounded-2xl border border-blue-200 p-6 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="space-y-1">
+                  <h3 className="font-bold text-sm text-blue-950 flex items-center gap-2">
+                    <Package className="w-4 h-4 text-blue-600" />
+                    <span>Ready for Warehouse Packaging (RTD)</span>
+                  </h3>
+                  <p className="text-xs text-gray-600">
+                    Scan or enter the courier label AWB right as you stick the label so Dispatch takes 1 scan later.
+                  </p>
+                </div>
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">Courier Partner</label>
+                  <input
+                    type="text"
+                    value={courierPartner}
+                    onChange={(e) => setCourierPartner(e.target.value)}
+                    placeholder="Delhivery / Ekart / DTDC"
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs focus:outline-none focus:border-black"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">
+                    Tracking / AWB Barcode (Optional at Pack — USB Scan or Manual)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={trackingNumber}
+                      onChange={(e) => setTrackingNumber(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          updateStatusMutation.mutate({
+                            status: 'packed',
+                            courier_partner: courierPartner || undefined,
+                            tracking_number: trackingNumber.trim() || undefined,
+                          });
+                        }
+                      }}
+                      placeholder="Scan with USB scanner or type..."
+                      className="flex-1 px-3 py-2 rounded-xl border border-gray-200 font-mono text-xs focus:outline-none focus:border-black"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setWebcamScanMode('pack')}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 text-xs font-bold text-blue-700 hover:bg-blue-100"
+                      title="Scan Tracking Barcode with Webcam"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>Scan</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               <button
                 type="button"
-                onClick={() => updateStatusMutation.mutate({ status: 'packed' })}
+                onClick={() =>
+                  updateStatusMutation.mutate({
+                    status: 'packed',
+                    courier_partner: courierPartner || undefined,
+                    tracking_number: trackingNumber.trim() || undefined,
+                  })
+                }
                 disabled={updateStatusMutation.isPending}
-                className="shrink-0 px-5 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition-colors shadow-sm"
+                className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition-colors shadow-sm"
               >
-                {updateStatusMutation.isPending ? 'Updating...' : 'Mark as Packed & Sealed'}
+                {updateStatusMutation.isPending ? 'Updating...' : 'Mark as Packed & Save Label'}
               </button>
             </div>
           )}
@@ -702,7 +760,7 @@ function AdminOrderDetailPage() {
                   <span>Dispatch &amp; Assign Courier AWB</span>
                 </h3>
                 <p className="text-xs text-gray-600 mt-0.5">
-                  Assign courier partner and AWB / tracking number before handing over the parcel.
+                  Scan via USB/Webcam or confirm the pre-saved AWB below to mark dispatched.
                 </p>
               </div>
 
@@ -719,13 +777,34 @@ function AdminOrderDetailPage() {
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold text-gray-600 block mb-1">AWB / Tracking # *</label>
-                  <input
-                    type="text"
-                    value={trackingNumber}
-                    onChange={(e) => setTrackingNumber(e.target.value)}
-                    placeholder="AWB123456789"
-                    className="w-full px-3 py-2 rounded-xl border border-gray-200 font-mono text-xs focus:outline-none focus:border-black"
-                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={trackingNumber}
+                      onChange={(e) => setTrackingNumber(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && trackingNumber.trim()) {
+                          e.preventDefault();
+                          updateStatusMutation.mutate({
+                            status: 'shipped',
+                            courier_partner: courierPartner,
+                            tracking_number: trackingNumber.trim(),
+                            tracking_url: trackingUrl || undefined,
+                          });
+                        }
+                      }}
+                      placeholder="AWB123456789"
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-gray-200 font-mono text-xs focus:outline-none focus:border-black"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setWebcamScanMode('ship')}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50 text-xs font-bold text-indigo-700 hover:bg-indigo-100 shrink-0"
+                      title="Scan Tracking Barcode with Webcam"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold text-gray-600 block mb-1">Tracking URL (Optional)</label>
@@ -1454,6 +1533,17 @@ function AdminOrderDetailPage() {
           </div>
         </div>
       )}
+
+      <BarcodeScanModal
+        isOpen={Boolean(webcamScanMode)}
+        title={webcamScanMode === 'pack' ? 'Scan Label Tracking Barcode (Pack)' : 'Scan AWB / Tracking Barcode'}
+        onClose={() => setWebcamScanMode(null)}
+        onDetected={(val) => {
+          setTrackingNumber(val);
+          toast.success(`Scanned Tracking ID: ${val}`);
+          setWebcamScanMode(null);
+        }}
+      />
     </div>
   );
 }

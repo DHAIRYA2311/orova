@@ -8,6 +8,7 @@ import { TaxInvoiceDocument } from '@/components/print/TaxInvoiceDocument';
 import { printDocumentElement } from '@/lib/printDocument';
 import { CustomSelect } from '@/components/CustomSelect';
 import { FlipkartCsvImportModal } from '@/components/admin/FlipkartCsvImportModal';
+import { BarcodeScanModal } from '@/components/admin/BarcodeScanModal';
 import { 
   ShoppingCart, 
   Plus, 
@@ -62,6 +63,15 @@ function AdminOrdersPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isFlipkartCsvOpen, setIsFlipkartCsvOpen] = useState(false);
+  const [isDispatchDeskOpen, setIsDispatchDeskOpen] = useState(false);
+  const [isWebcamScannerOpen, setIsWebcamScannerOpen] = useState(false);
+  const [dispatchCodeInput, setDispatchCodeInput] = useState('');
+  const [dispatchCourier, setDispatchCourier] = useState('Delhivery');
+  const [pendingMatchCode, setPendingMatchCode] = useState<string | null>(null);
+  const [matchCandidates, setMatchCandidates] = useState<any[]>([]);
+  const [matchSearch, setMatchSearch] = useState('');
+  const [sessionDispatches, setSessionDispatches] = useState<{ orderNumber: string; customerName: string; tracking: string; status: string; time: string }[]>([]);
+  const dispatchInputRef = useRef<HTMLInputElement>(null);
   const [isPackingSlipOpen, setIsPackingSlipOpen] = useState(false);
   const [isInvoiceOpen, setIsInvoiceOpen] = useState(false);
   const [printOrder, setPrintOrder] = useState<any | null>(null);
@@ -180,6 +190,46 @@ function AdminOrdersPage() {
     },
   });
 
+  const scanDispatchMutation = useMutation({
+    mutationFn: async (payload: { code: string; order_id?: number; courier_partner?: string }) => {
+      const res = await axios.post('/api/admin/orders/scan-dispatch', payload);
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      if (res?.status === 'dispatched' && res?.order) {
+        toast.success(res.message || `Dispatched ${res.order.order_number}`);
+        setSessionDispatches((prev) => [
+          {
+            orderNumber: res.order.order_number,
+            customerName: res.order.customer_name || 'Buyer',
+            tracking: res.order.tracking_number || '—',
+            status: 'Dispatched',
+            time: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          },
+          ...prev.slice(0, 14),
+        ]);
+        setDispatchCodeInput('');
+        setPendingMatchCode(null);
+        setMatchCandidates([]);
+        setMatchSearch('');
+        queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
+        window.setTimeout(() => dispatchInputRef.current?.focus(), 60);
+      } else if (res?.status === 'already_processed') {
+        toast.info(res.message || 'Order is already dispatched/delivered.');
+        setDispatchCodeInput('');
+        window.setTimeout(() => dispatchInputRef.current?.focus(), 60);
+      } else if (res?.status === 'needs_order_match') {
+        setPendingMatchCode(res.scanned_code);
+        setMatchCandidates(res.candidates || []);
+        setMatchSearch('');
+      }
+    },
+    onError: (err: any) => {
+      toast.error(err.response?.data?.message || 'Scan dispatch failed.');
+      window.setTimeout(() => dispatchInputRef.current?.focus(), 60);
+    },
+  });
+
   // Export CSV
   const handleExportCSV = () => {
     if (orders.length === 0) {
@@ -251,6 +301,20 @@ function AdminOrdersPage() {
           >
             <Download className="w-3.5 h-3.5 text-gray-400" />
             <span>Export CSV</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setDispatchCodeInput('');
+              setPendingMatchCode(null);
+              setMatchCandidates([]);
+              setIsDispatchDeskOpen(true);
+              window.setTimeout(() => dispatchInputRef.current?.focus(), 100);
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-orange-200 bg-orange-50 text-xs font-bold text-orange-800 hover:bg-orange-100 transition-colors shadow-2xs"
+          >
+            <QrCode className="w-3.5 h-3.5 text-[#EA580C]" />
+            <span>Scan / Enter Dispatch</span>
           </button>
 
           <button
@@ -1153,6 +1217,217 @@ function AdminOrdersPage() {
         isOpen={isFlipkartCsvOpen}
         onClose={() => setIsFlipkartCsvOpen(false)}
         allVariants={allVariants}
+      />
+
+      {/* Modal: Rapid Web Scan & Manual Dispatch Desk */}
+      {isDispatchDeskOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl border border-gray-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-base font-bold text-gray-900 flex items-center gap-2">
+                  <QrCode className="w-4 h-4 text-[#EA580C]" />
+                  <span>Rapid Dispatch Desk (Scan or Manual AWB)</span>
+                </h3>
+                <p className="text-[11px] text-gray-500 mt-0.5">
+                  Use a USB/Bluetooth barcode scanner, webcam, or type any Tracking ID / Order # / Flipkart Order ID &amp; press Enter.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsDispatchDeskOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-gray-100"
+              >
+                <X className="w-4 h-4 text-gray-500" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!dispatchCodeInput.trim()) return;
+                  scanDispatchMutation.mutate({
+                    code: dispatchCodeInput.trim(),
+                    courier_partner: dispatchCourier,
+                  });
+                }}
+                className="space-y-3 bg-stone-50/80 p-4 rounded-2xl border border-gray-200"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-[11px] font-semibold text-gray-600 block mb-1">Courier Partner</label>
+                    <input
+                      type="text"
+                      value={dispatchCourier}
+                      onChange={(e) => setDispatchCourier(e.target.value)}
+                      placeholder="Delhivery / Ekart / DTDC"
+                      className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="text-[11px] font-semibold text-gray-600 block mb-1">
+                      Tracking ID / Order # / Flipkart ID (USB Scan or Type + Enter)
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        ref={dispatchInputRef}
+                        type="text"
+                        autoFocus
+                        value={dispatchCodeInput}
+                        onChange={(e) => setDispatchCodeInput(e.target.value)}
+                        placeholder="Scan barcode or type AWB / ORD..."
+                        className="flex-1 px-3 py-2 rounded-xl border border-gray-300 bg-white font-mono text-xs focus:outline-none focus:border-[#541B2B]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setIsWebcamScannerOpen(true)}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                        title="Scan using PC Webcam"
+                      >
+                        <QrCode className="w-3.5 h-3.5 text-[#541B2B]" />
+                        <span>Cam</span>
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={scanDispatchMutation.isPending || !dispatchCodeInput.trim()}
+                        className="px-4 py-2 rounded-xl bg-[#541B2B] text-white text-xs font-bold hover:bg-[#3f1420] disabled:opacity-50"
+                      >
+                        {scanDispatchMutation.isPending ? 'Checking...' : 'Dispatch'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </form>
+
+              {pendingMatchCode && (
+                <div className="rounded-2xl border-2 border-orange-300 bg-orange-50/70 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-bold text-orange-950">
+                        New Tracking ID <span className="font-mono bg-white px-2 py-0.5 rounded border border-orange-200">{pendingMatchCode}</span> not attached yet
+                      </p>
+                      <p className="text-[11px] text-orange-800 mt-0.5">
+                        Click the matching Packed or Confirmed order below to assign this Tracking ID &amp; dispatch immediately:
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingMatchCode(null);
+                        setMatchCandidates([]);
+                      }}
+                      className="text-xs font-semibold text-orange-700 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={matchSearch}
+                    onChange={(e) => setMatchSearch(e.target.value)}
+                    placeholder="Filter awaiting orders by customer name, phone, city, ORD#..."
+                    className="w-full px-3 py-2 rounded-xl border border-orange-200 bg-white text-xs focus:outline-none focus:border-orange-500"
+                  />
+
+                  <div className="max-h-56 overflow-y-auto space-y-2">
+                    {matchCandidates
+                      .filter((c) => {
+                        const q = matchSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          c.order_number?.toLowerCase().includes(q) ||
+                          c.customer_name?.toLowerCase().includes(q) ||
+                          c.customer_phone?.toLowerCase().includes(q) ||
+                          c.shipping_city?.toLowerCase().includes(q) ||
+                          c.external_order_id?.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          disabled={scanDispatchMutation.isPending}
+                          onClick={() =>
+                            scanDispatchMutation.mutate({
+                              code: pendingMatchCode,
+                              order_id: c.id,
+                              courier_partner: dispatchCourier,
+                            })
+                          }
+                          className="w-full text-left p-3 rounded-xl bg-white border border-orange-200 hover:border-[#541B2B] hover:bg-[#F5EFE5]/40 transition-all flex items-center justify-between gap-3"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-xs text-gray-900">{c.order_number}</span>
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                c.status === 'packed' ? 'bg-purple-100 text-purple-800' : 'bg-blue-100 text-blue-800'
+                              }`}>
+                                {c.status}
+                              </span>
+                              {c.external_order_id && (
+                                <span className="text-[10px] font-mono text-indigo-700">{c.external_order_id}</span>
+                              )}
+                            </div>
+                            <p className="text-xs font-semibold text-gray-800 mt-0.5">
+                              {c.customer_name} • {c.shipping_city} ({c.shipping_pincode})
+                            </p>
+                          </div>
+                          <span className="px-3 py-1.5 rounded-lg bg-[#541B2B] text-white text-[11px] font-bold shrink-0">
+                            Attach &amp; Dispatch
+                          </span>
+                        </button>
+                      ))}
+                    {matchCandidates.length === 0 && (
+                      <p className="text-xs text-gray-500 text-center py-4">
+                        No Confirmed or Packed orders waiting for dispatch.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {sessionDispatches.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                    Dispatched This Session ({sessionDispatches.length})
+                  </h4>
+                  <div className="divide-y divide-gray-100 border border-gray-200 rounded-2xl overflow-hidden">
+                    {sessionDispatches.map((d, i) => (
+                      <div key={`${d.orderNumber}-${i}`} className="px-4 py-2.5 bg-white flex items-center justify-between text-xs">
+                        <div>
+                          <span className="font-mono font-bold text-gray-900">{d.orderNumber}</span>
+                          <span className="text-gray-500 ml-2">{d.customerName}</span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono text-[11px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
+                            {d.tracking}
+                          </span>
+                          <span className="text-[11px] text-gray-400">{d.time}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <BarcodeScanModal
+        isOpen={isWebcamScannerOpen}
+        title="Scan Dispatch Tracking Barcode"
+        onClose={() => setIsWebcamScannerOpen(false)}
+        onDetected={(val) => {
+          setIsWebcamScannerOpen(false);
+          setDispatchCodeInput(val);
+          scanDispatchMutation.mutate({
+            code: val,
+            courier_partner: dispatchCourier,
+          });
+        }}
       />
 
     </div>

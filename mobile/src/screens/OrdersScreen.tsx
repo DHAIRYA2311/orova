@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, getApiBaseUrl } from '../lib/api';
 import {
@@ -61,8 +62,21 @@ export function OrdersScreen() {
   const [search, setSearch] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
 
+  // Continuous Rapid Dispatch Scanner Modal
+  const [dispatchScannerOpen, setDispatchScannerOpen] = useState(false);
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const [scanLocked, setScanLocked] = useState(false);
+  const [scanManualCode, setScanManualCode] = useState('');
+  const [scanCourier, setScanCourier] = useState('Delhivery');
+  const [scanBanner, setScanBanner] = useState<{ tone: 'emerald' | 'amber' | 'rose'; text: string } | null>(null);
+  const [scanMatchCode, setScanMatchCode] = useState<string | null>(null);
+  const [scanCandidates, setScanCandidates] = useState<any[]>([]);
+  const [scanMatchSearch, setScanMatchSearch] = useState('');
+  const [scanDispatchedCount, setScanDispatchedCount] = useState(0);
+
   // Order Detail Modal
   const [activeOrder, setActiveOrder] = useState<any | null>(null);
+  const [inlineLabelCam, setInlineLabelCam] = useState(false);
   const [utrRef, setUtrRef] = useState('');
   const [courierPartner, setCourierPartner] = useState('Delhivery');
   const [trackingNo, setTrackingNo] = useState('');
@@ -186,6 +200,38 @@ export function OrdersScreen() {
     onError: (err: any) => Alert.alert('Error', extractApiError(err, 'Could not update status.')),
   });
 
+  const scanDispatchMutation = useMutation({
+    mutationFn: async (payload: { code: string; order_id?: number; courier_partner?: string }) => {
+      const res = await api.post('/api/admin/orders/scan-dispatch', payload);
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      if (res?.status === 'dispatched') {
+        setScanDispatchedCount((c) => c + 1);
+        setScanBanner({ tone: 'emerald', text: res.message || 'Dispatched!' });
+        setScanMatchCode(null);
+        setScanCandidates([]);
+        setScanMatchSearch('');
+        setScanManualCode('');
+        queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
+        setTimeout(() => setScanLocked(false), 1300);
+      } else if (res?.status === 'already_processed') {
+        setScanBanner({ tone: 'amber', text: res.message || 'Already dispatched.' });
+        setScanManualCode('');
+        setTimeout(() => setScanLocked(false), 1300);
+      } else if (res?.status === 'needs_order_match') {
+        setScanMatchCode(res.scanned_code);
+        setScanCandidates(res.candidates || []);
+        setScanMatchSearch('');
+        setScanBanner({ tone: 'amber', text: `New Tracking ${res.scanned_code} — pick order below.` });
+      }
+    },
+    onError: (err: any) => {
+      setScanBanner({ tone: 'rose', text: extractApiError(err, 'Scan dispatch failed.') });
+      setTimeout(() => setScanLocked(false), 1600);
+    },
+  });
+
   const processReturnMutation = useMutation({
     mutationFn: async ({ id, payload }: { id: number; payload: any }) => {
       const res = await api.post(`/api/admin/orders/${id}/return`, payload);
@@ -237,6 +283,7 @@ export function OrdersScreen() {
 
   const openOrder = async (order: any) => {
     setReturnMode(false);
+    setInlineLabelCam(false);
     setActiveOrder(order);
     setUtrRef(order.payment_reference_id || '');
     setCourierPartner(order.courier_partner || 'Delhivery');
@@ -334,6 +381,23 @@ export function OrdersScreen() {
           ) : null}
         </View>
         <Btn title="" icon="qr-code-outline" variant="outline" compact onPress={() => setScannerOpen(true)} />
+        <Btn
+          title="Dispatch"
+          icon="barcode-outline"
+          variant="orange"
+          compact
+          onPress={() => {
+            setScanLocked(false);
+            setScanBanner(null);
+            setScanMatchCode(null);
+            setScanCandidates([]);
+            setScanManualCode('');
+            setDispatchScannerOpen(true);
+            if (!cameraPermission?.granted) {
+              requestCameraPermission();
+            }
+          }}
+        />
         <Btn
           title="Add"
           icon="add"
@@ -573,13 +637,56 @@ export function OrdersScreen() {
 
                 {activeOrder.status === 'confirmed' && (
                   <Card>
-                    <Text style={styles.sectionLbl}>Next Step: Pack Parcel</Text>
+                    <Text style={styles.sectionLbl}>Next Step: Pack Parcel (RTD)</Text>
+                    <Field label="Courier Partner" value={courierPartner} onChangeText={setCourierPartner} />
+                    <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
+                      <View style={{ flex: 1 }}>
+                        <Field
+                          label="Label AWB / Tracking (Optional)"
+                          value={trackingNo}
+                          onChangeText={setTrackingNo}
+                          placeholder="Scan sticker while packing..."
+                        />
+                      </View>
+                      <Btn
+                        title={inlineLabelCam ? 'Hide' : 'Scan'}
+                        icon="barcode-outline"
+                        variant="secondary"
+                        compact
+                        onPress={async () => {
+                          if (!cameraPermission?.granted) await requestCameraPermission();
+                          setInlineLabelCam((v) => !v);
+                        }}
+                        style={{ marginBottom: 12 }}
+                      />
+                    </View>
+                    {inlineLabelCam && cameraPermission?.granted ? (
+                      <View style={styles.inlineCamBox}>
+                        <CameraView
+                          style={{ flex: 1 }}
+                          facing="back"
+                          onBarcodeScanned={({ data }) => {
+                            if (data) {
+                              setTrackingNo(String(data).trim());
+                              setInlineLabelCam(false);
+                            }
+                          }}
+                        />
+                      </View>
+                    ) : null}
                     <Btn
                       title="Mark Order as Packed"
                       icon="cube-outline"
                       variant="orange"
                       loading={statusMutation.isPending}
-                      onPress={() => statusMutation.mutate({ id: activeOrder.id, status: 'packed' })}
+                      onPress={() =>
+                        statusMutation.mutate({
+                          id: activeOrder.id,
+                          status: 'packed',
+                          courier: courierPartner,
+                          tracking: trackingNo.trim() || undefined,
+                        })
+                      }
                     />
                   </Card>
                 )}
@@ -588,7 +695,41 @@ export function OrdersScreen() {
                   <Card>
                     <Text style={styles.sectionLbl}>Next Step: Dispatch Shipment</Text>
                     <Field label="Courier Partner" value={courierPartner} onChangeText={setCourierPartner} />
-                    <Field label="AWB / Tracking No (Blank = Auto)" value={trackingNo} onChangeText={setTrackingNo} />
+                    <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 8 }}>
+                      <View style={{ flex: 1 }}>
+                        <Field
+                          label="AWB / Tracking No (Blank = Auto)"
+                          value={trackingNo}
+                          onChangeText={setTrackingNo}
+                          placeholder="Scan or enter AWB..."
+                        />
+                      </View>
+                      <Btn
+                        title={inlineLabelCam ? 'Hide' : 'Scan'}
+                        icon="barcode-outline"
+                        variant="secondary"
+                        compact
+                        onPress={async () => {
+                          if (!cameraPermission?.granted) await requestCameraPermission();
+                          setInlineLabelCam((v) => !v);
+                        }}
+                        style={{ marginBottom: 12 }}
+                      />
+                    </View>
+                    {inlineLabelCam && cameraPermission?.granted ? (
+                      <View style={styles.inlineCamBox}>
+                        <CameraView
+                          style={{ flex: 1 }}
+                          facing="back"
+                          onBarcodeScanned={({ data }) => {
+                            if (data) {
+                              setTrackingNo(String(data).trim());
+                              setInlineLabelCam(false);
+                            }
+                          }}
+                        />
+                      </View>
+                    ) : null}
                     <Btn
                       title="Mark as Shipped"
                       icon="send-outline"
@@ -945,6 +1086,183 @@ export function OrdersScreen() {
         onClose={() => setScannerOpen(false)}
         onScanned={handleQrScanned}
       />
+
+      {/* Continuous Rapid Scan-to-Dispatch Modal */}
+      <Modal
+        visible={dispatchScannerOpen}
+        animationType="slide"
+        onRequestClose={() => setDispatchScannerOpen(false)}
+      >
+        <View style={styles.dispatchCamRoot}>
+          <View style={styles.dispatchCamHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>
+                Scan to Dispatch ({scanDispatchedCount} sent)
+              </Text>
+              <Text style={{ color: 'rgba(255,255,255,0.72)', fontSize: 11 }}>
+                Scan parcel AWB / Flipkart ID / Packing Slip QR continuously
+              </Text>
+            </View>
+            <Pressable onPress={() => setDispatchScannerOpen(false)} style={{ padding: 6 }}>
+              <Ionicons name="close" size={26} color="#fff" />
+            </Pressable>
+          </View>
+
+          {!scanMatchCode ? (
+            <View style={{ flex: 1 }}>
+              <View style={styles.dispatchCameraWrap}>
+                {cameraPermission?.granted ? (
+                  <CameraView
+                    style={{ flex: 1 }}
+                    facing="back"
+                    onBarcodeScanned={({ data }) => {
+                      if (scanLocked || !data || scanDispatchMutation.isPending) return;
+                      const val = String(data).trim();
+                      if (!val) return;
+                      setScanLocked(true);
+                      scanDispatchMutation.mutate({
+                        code: val,
+                        courier_partner: scanCourier,
+                      });
+                    }}
+                  />
+                ) : (
+                  <View style={styles.dispatchNoCam}>
+                    <Ionicons name="camera-outline" size={38} color={COLORS.orange} />
+                    <Text style={{ color: '#fff', fontSize: 13, fontWeight: '700', marginTop: 8 }}>
+                      Enable Camera to Scan Labels
+                    </Text>
+                    <Btn title="Grant Camera Access" compact onPress={requestCameraPermission} style={{ marginTop: 12 }} />
+                  </View>
+                )}
+
+                <View pointerEvents="none" style={styles.dispatchReticleWrap}>
+                  <View style={styles.dispatchReticle} />
+                </View>
+
+                {scanBanner ? (
+                  <View
+                    style={[
+                      styles.scanBannerPill,
+                      {
+                        backgroundColor:
+                          scanBanner.tone === 'emerald'
+                            ? COLORS.emerald
+                            : scanBanner.tone === 'rose'
+                            ? COLORS.rose
+                            : COLORS.amber,
+                      },
+                    ]}
+                  >
+                    <Text style={{ color: '#fff', fontSize: 12, fontWeight: '800', textAlign: 'center' }}>
+                      {scanBanner.text}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <View style={styles.dispatchBottomPanel}>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <Field
+                      label="Courier"
+                      value={scanCourier}
+                      onChangeText={setScanCourier}
+                      placeholder="Delhivery"
+                    />
+                  </View>
+                  <View style={{ flex: 2 }}>
+                    <Field
+                      label="Or Enter Tracking / Order # Manually"
+                      value={scanManualCode}
+                      onChangeText={setScanManualCode}
+                      placeholder="AWB or ORD..."
+                    />
+                  </View>
+                </View>
+                <Btn
+                  title="Dispatch Entered Code"
+                  icon="send-outline"
+                  loading={scanDispatchMutation.isPending}
+                  onPress={() => {
+                    if (!scanManualCode.trim()) return;
+                    setScanLocked(true);
+                    scanDispatchMutation.mutate({
+                      code: scanManualCode.trim(),
+                      courier_partner: scanCourier,
+                    });
+                  }}
+                />
+              </View>
+            </View>
+          ) : (
+            <ScrollView style={{ flex: 1, backgroundColor: COLORS.bg }} contentContainerStyle={{ padding: 16 }}>
+              <Card style={{ backgroundColor: COLORS.orangeBg, borderColor: '#FED7AA' }}>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: COLORS.burgundy }}>
+                  New Tracking Sticker: {scanMatchCode}
+                </Text>
+                <Text style={{ fontSize: 11, color: COLORS.charcoal, marginTop: 4 }}>
+                  This tracking ID is not saved on any order yet. Tap the awaiting Packed/Confirmed order below to link it &amp; mark Shipped:
+                </Text>
+                <Btn
+                  title="Cancel & Resume Camera"
+                  variant="outline"
+                  compact
+                  onPress={() => {
+                    setScanMatchCode(null);
+                    setScanCandidates([]);
+                    setScanLocked(false);
+                  }}
+                  style={{ marginTop: 10 }}
+                />
+              </Card>
+
+              <Field
+                label="Filter Awaiting Orders"
+                value={scanMatchSearch}
+                onChangeText={setScanMatchSearch}
+                placeholder="Customer name, phone, city, ORD#..."
+              />
+
+              {scanCandidates
+                .filter((c) => {
+                  const q = scanMatchSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    c.order_number?.toLowerCase().includes(q) ||
+                    c.customer_name?.toLowerCase().includes(q) ||
+                    c.customer_phone?.toLowerCase().includes(q) ||
+                    c.shipping_city?.toLowerCase().includes(q) ||
+                    c.external_order_id?.toLowerCase().includes(q)
+                  );
+                })
+                .map((c) => (
+                  <Card
+                    key={c.id}
+                    onPress={() =>
+                      scanDispatchMutation.mutate({
+                        code: scanMatchCode,
+                        order_id: c.id,
+                        courier_partner: scanCourier,
+                      })
+                    }
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: COLORS.charcoal }}>{c.order_number}</Text>
+                      <Badge label={String(c.status || '').toUpperCase()} tone={c.status === 'packed' ? 'orange' : 'indigo'} />
+                    </View>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: COLORS.burgundy, marginTop: 4 }}>
+                      {c.customer_name} • {c.shipping_city} ({c.shipping_pincode})
+                    </Text>
+                    <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 2 }}>
+                      {(c.items || []).map((i: any) => `${i.product_name} × ${i.quantity}`).join(', ')}
+                    </Text>
+                  </Card>
+                ))}
+            </ScrollView>
+          )}
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -1068,5 +1386,64 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderBottomWidth: 1,
     borderBottomColor: '#F3F4F6',
+  },
+  inlineCamBox: {
+    height: 180,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: '#000',
+    marginBottom: 12,
+  },
+  dispatchCamRoot: {
+    flex: 1,
+    backgroundColor: '#000',
+  },
+  dispatchCamHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 50,
+    paddingBottom: 14,
+    paddingHorizontal: 16,
+    backgroundColor: '#111',
+  },
+  dispatchCameraWrap: {
+    flex: 1,
+    position: 'relative',
+  },
+  dispatchNoCam: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  dispatchReticleWrap: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dispatchReticle: {
+    width: 260,
+    height: 150,
+    borderWidth: 2,
+    borderColor: COLORS.orange,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  scanBannerPill: {
+    position: 'absolute',
+    bottom: 16,
+    left: 16,
+    right: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+  },
+  dispatchBottomPanel: {
+    backgroundColor: COLORS.white,
+    padding: 16,
+    paddingBottom: 24,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
   },
 });

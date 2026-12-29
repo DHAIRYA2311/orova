@@ -154,6 +154,7 @@ Route::middleware(['auth:sanctum', 'role:admin,manager'])->prefix('admin')->grou
 
     // Phase 5: Orders & Fulfillment Engine
     Route::post('orders/import-flipkart', [AdminOrderController::class, 'importFlipkartCsv']);
+    Route::post('orders/scan-dispatch', [AdminOrderController::class, 'scanDispatch']);
     Route::apiResource('orders', AdminOrderController::class);
     Route::post('orders/{id}/verify-call-payment', [AdminOrderController::class, 'verifyCallAndPayment']);
     Route::patch('orders/{id}/status', [AdminOrderController::class, 'updateStatus']);
