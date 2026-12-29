@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -73,7 +73,9 @@ export function OrdersScreen() {
   // Continuous Rapid Dispatch Scanner Modal
   const [dispatchScannerOpen, setDispatchScannerOpen] = useState(false);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
-  const [scanLocked, setScanLocked] = useState(false);
+  const [scannerArmed, setScannerArmed] = useState(false);
+  const scanLockRef = useRef(false);
+  const [capturedScan, setCapturedScan] = useState<{ code: string; format: string } | null>(null);
   const [scanManualCode, setScanManualCode] = useState('');
   const [scanCourier, setScanCourier] = useState('Delhivery');
   const [scanBanner, setScanBanner] = useState<{ tone: 'emerald' | 'amber' | 'rose'; text: string } | null>(null);
@@ -225,22 +227,31 @@ export function OrdersScreen() {
         setScanCandidates([]);
         setScanMatchSearch('');
         setScanManualCode('');
+        setCapturedScan(null);
+        setScannerArmed(false);
+        scanLockRef.current = false;
         queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
-        setTimeout(() => setScanLocked(false), 1300);
       } else if (res?.status === 'already_processed') {
         setScanBanner({ tone: 'amber', text: res.message || 'Already dispatched.' });
         setScanManualCode('');
-        setTimeout(() => setScanLocked(false), 1300);
+        setCapturedScan(null);
+        setScannerArmed(false);
+        scanLockRef.current = false;
       } else if (res?.status === 'needs_order_match') {
         setScanMatchCode(res.scanned_code);
         setScanCandidates(res.candidates || []);
         setScanMatchSearch('');
+        setCapturedScan(null);
+        setScannerArmed(false);
+        scanLockRef.current = false;
         setScanBanner({ tone: 'amber', text: `New Tracking ${res.scanned_code} — pick order below.` });
       }
     },
     onError: (err: any) => {
       setScanBanner({ tone: 'rose', text: extractApiError(err, 'Scan dispatch failed.') });
-      setTimeout(() => setScanLocked(false), 1600);
+      setCapturedScan(null);
+      setScannerArmed(false);
+      scanLockRef.current = false;
     },
   });
 
@@ -400,7 +411,9 @@ export function OrdersScreen() {
           variant="orange"
           compact
           onPress={() => {
-            setScanLocked(false);
+            scanLockRef.current = false;
+            setScannerArmed(false);
+            setCapturedScan(null);
             setScanBanner(null);
             setScanMatchCode(null);
             setScanCandidates([]);
@@ -888,6 +901,58 @@ export function OrdersScreen() {
                   </Card>
                 )}
 
+                {activeOrder.status === 'delivered' && !returnMode && (
+                  <Card style={{ backgroundColor: COLORS.emeraldBg, borderColor: '#A7F3D0' }}>
+                    <Text style={[styles.sectionLbl, { color: COLORS.emerald }]}>Package Delivered</Text>
+                    <Text style={{ fontSize: 11, color: COLORS.charcoal, marginBottom: 10 }}>
+                      Marked delivered by mistake? Revert back to In Transit (Shipped) or Packed below.
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <Btn
+                        title="Revert to Shipped"
+                        icon="arrow-undo-outline"
+                        variant="secondary"
+                        compact
+                        loading={statusMutation.isPending}
+                        onPress={() =>
+                          Alert.alert(
+                            'Revert to In Transit?',
+                            `Move ${activeOrder.order_number} back from Delivered to Shipped?`,
+                            [
+                              { text: 'Cancel', style: 'cancel' },
+                              {
+                                text: 'Revert to Shipped',
+                                onPress: () => statusMutation.mutate({ id: activeOrder.id, status: 'shipped' }),
+                              },
+                            ]
+                          )
+                        }
+                        style={{ flex: 1 }}
+                      />
+                      <Btn
+                        title="Revert to Packed"
+                        variant="outline"
+                        compact
+                        loading={statusMutation.isPending}
+                        onPress={() =>
+                          Alert.alert(
+                            'Revert to Packed?',
+                            `Move ${activeOrder.order_number} back from Delivered to Packed?`,
+                            [
+                              { text: 'Cancel', style: 'cancel' },
+                              {
+                                text: 'Revert to Packed',
+                                onPress: () => statusMutation.mutate({ id: activeOrder.id, status: 'packed' }),
+                              },
+                            ]
+                          )
+                        }
+                        style={{ flex: 1 }}
+                      />
+                    </View>
+                  </Card>
+                )}
+
                 {(activeOrder.status === 'shipped' || activeOrder.status === 'delivered') && !returnMode && (
                   <Card>
                     <Text style={styles.sectionLbl}>Order Return &amp; Inventory Split</Text>
@@ -1286,15 +1351,16 @@ export function OrdersScreen() {
                   <CameraView
                     style={{ flex: 1 }}
                     facing="back"
-                    onBarcodeScanned={({ data }) => {
-                      if (scanLocked || !data || scanDispatchMutation.isPending) return;
+                    barcodeScannerSettings={{
+                      barcodeTypes: ['code128', 'code39', 'code93', 'itf14', 'codabar', 'ean13', 'qr'],
+                    }}
+                    onBarcodeScanned={({ data, type }) => {
+                      if (!scannerArmed || scanLockRef.current || !data || scanDispatchMutation.isPending) return;
                       const val = String(data).trim();
                       if (!val) return;
-                      setScanLocked(true);
-                      scanDispatchMutation.mutate({
-                        code: val,
-                        courier_partner: scanCourier,
-                      });
+                      scanLockRef.current = true;
+                      setScannerArmed(false);
+                      setCapturedScan({ code: val, format: String(type || '').toUpperCase() });
                     }}
                   />
                 ) : (
@@ -1308,7 +1374,19 @@ export function OrdersScreen() {
                 )}
 
                 <View pointerEvents="none" style={styles.dispatchReticleWrap}>
-                  <View style={styles.dispatchReticle} />
+                  <View
+                    style={[
+                      styles.dispatchReticle,
+                      scannerArmed && { borderColor: COLORS.emerald, backgroundColor: 'rgba(16,185,129,0.10)' },
+                    ]}
+                  />
+                  <Text style={styles.reticleStatusText}>
+                    {capturedScan
+                      ? `Captured: ${capturedScan.code}`
+                      : scannerArmed
+                      ? 'SCANNING — Aim squarely at Tracking Barcode'
+                      : 'PAUSED — Aim at barcode, then tap Scan below'}
+                  </Text>
                 </View>
 
                 {scanBanner ? (
@@ -1333,37 +1411,105 @@ export function OrdersScreen() {
               </View>
 
               <View style={styles.dispatchBottomPanel}>
-                <View style={{ flexDirection: 'row', gap: 8 }}>
-                  <View style={{ flex: 1 }}>
-                    <Field
-                      label="Courier"
-                      value={scanCourier}
-                      onChangeText={setScanCourier}
-                      placeholder="Delhivery"
-                    />
+                {capturedScan ? (
+                  <View style={styles.previewConfirmBox}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: COLORS.burgundy }}>
+                        SCANNED BARCODE PREVIEW ({capturedScan.format || 'BARCODE'})
+                      </Text>
+                      <Pressable
+                        onPress={() => {
+                          setCapturedScan(null);
+                          scanLockRef.current = false;
+                          setScannerArmed(true);
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.orange }}>Rescan</Text>
+                      </Pressable>
+                    </View>
+                    <Text style={{ fontSize: 17, fontWeight: '900', color: COLORS.charcoal, marginBottom: 10 }}>
+                      {capturedScan.code}
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <Btn
+                        title="Wrong Code / Retry"
+                        variant="outline"
+                        compact
+                        onPress={() => {
+                          setCapturedScan(null);
+                          scanLockRef.current = false;
+                          setScannerArmed(true);
+                        }}
+                        style={{ flex: 1 }}
+                      />
+                      <Btn
+                        title="Confirm & Dispatch"
+                        icon="send-outline"
+                        variant="primary"
+                        loading={scanDispatchMutation.isPending}
+                        onPress={() => {
+                          scanDispatchMutation.mutate({
+                            code: capturedScan.code,
+                            courier_partner: scanCourier,
+                          });
+                        }}
+                        style={{ flex: 1 }}
+                      />
+                    </View>
                   </View>
-                  <View style={{ flex: 2 }}>
-                    <Field
-                      label="Or Enter Tracking / Order # Manually"
-                      value={scanManualCode}
-                      onChangeText={setScanManualCode}
-                      placeholder="AWB or ORD..."
+                ) : (
+                  <>
+                    <View style={{ marginBottom: 12 }}>
+                      <Btn
+                        title={scannerArmed ? 'Stop Aiming (Cancel)' : 'Tap to Scan Aimed Barcode'}
+                        icon={scannerArmed ? 'stop-circle-outline' : 'scan-outline'}
+                        variant={scannerArmed ? 'danger' : 'orange'}
+                        onPress={() => {
+                          setScanBanner(null);
+                          if (scannerArmed) {
+                            setScannerArmed(false);
+                            scanLockRef.current = false;
+                          } else {
+                            scanLockRef.current = false;
+                            setCapturedScan(null);
+                            setScannerArmed(true);
+                          }
+                        }}
+                      />
+                    </View>
+
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <View style={{ flex: 1 }}>
+                        <Field
+                          label="Courier"
+                          value={scanCourier}
+                          onChangeText={setScanCourier}
+                          placeholder="Delhivery"
+                        />
+                      </View>
+                      <View style={{ flex: 2 }}>
+                        <Field
+                          label="Or Enter Tracking / Order # Manually"
+                          value={scanManualCode}
+                          onChangeText={setScanManualCode}
+                          placeholder="AWB or ORD..."
+                        />
+                      </View>
+                    </View>
+                    <Btn
+                      title="Dispatch Entered Code"
+                      icon="send-outline"
+                      loading={scanDispatchMutation.isPending}
+                      onPress={() => {
+                        if (!scanManualCode.trim()) return;
+                        scanDispatchMutation.mutate({
+                          code: scanManualCode.trim(),
+                          courier_partner: scanCourier,
+                        });
+                      }}
                     />
-                  </View>
-                </View>
-                <Btn
-                  title="Dispatch Entered Code"
-                  icon="send-outline"
-                  loading={scanDispatchMutation.isPending}
-                  onPress={() => {
-                    if (!scanManualCode.trim()) return;
-                    setScanLocked(true);
-                    scanDispatchMutation.mutate({
-                      code: scanManualCode.trim(),
-                      courier_partner: scanCourier,
-                    });
-                  }}
-                />
+                  </>
+                )}
               </View>
             </View>
           ) : (
@@ -1382,7 +1528,9 @@ export function OrdersScreen() {
                   onPress={() => {
                     setScanMatchCode(null);
                     setScanCandidates([]);
-                    setScanLocked(false);
+                    setCapturedScan(null);
+                    scanLockRef.current = false;
+                    setScannerArmed(false);
                   }}
                   style={{ marginTop: 10 }}
                 />
@@ -1626,5 +1774,22 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.cream,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.creamBorder,
+  },
+  reticleStatusText: {
+    color: '#fff',
+    fontSize: 11,
+    fontWeight: '800',
+    backgroundColor: 'rgba(0,0,0,0.72)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    marginTop: 12,
+  },
+  previewConfirmBox: {
+    backgroundColor: COLORS.cream,
+    borderWidth: 1,
+    borderColor: COLORS.creamBorder,
+    borderRadius: 14,
+    padding: 12,
   },
 });

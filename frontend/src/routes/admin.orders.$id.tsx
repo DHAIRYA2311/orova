@@ -902,6 +902,53 @@ function AdminOrderDetailPage() {
             </div>
           )}
 
+          {order.status === 'delivered' && (
+            <div className="bg-white rounded-2xl border border-emerald-200 p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <h3 className="font-bold text-sm text-emerald-950 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span>Package Marked Delivered</span>
+                </h3>
+                <p className="text-xs text-gray-600">
+                  Delivered{order.delivered_at ? ` on ${new Date(order.delivered_at).toLocaleString('en-IN')}` : ''}. Marked delivered by mistake? Revert back to In Transit or Packed below.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={updateStatusMutation.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Revert ${order.order_number} from Delivered back to In Transit (Shipped)?`)) {
+                      updateStatusMutation.mutate({
+                        status: 'shipped',
+                        notes: 'Reverted from Delivered back to In Transit by Admin',
+                      });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-indigo-200 bg-indigo-50 text-xs font-bold text-indigo-800 hover:bg-indigo-100 transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Revert to In Transit (Shipped)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={updateStatusMutation.isPending}
+                  onClick={() => {
+                    if (window.confirm(`Revert ${order.order_number} from Delivered back to Packed?`)) {
+                      updateStatusMutation.mutate({
+                        status: 'packed',
+                        notes: 'Reverted from Delivered back to Packed by Admin',
+                      });
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-gray-200 bg-white text-xs font-semibold text-gray-700 hover:bg-gray-50 transition-colors"
+                >
+                  <span>Revert to Packed</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* C. Status Audit History Timeline */}
           <div className="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs space-y-4">
             <div className="flex items-center gap-2">

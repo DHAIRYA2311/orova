@@ -391,7 +391,10 @@ class AdminOrderController extends Controller
                 });
             } elseif ($newStatus === 'packed') {
                 $order->status = 'packed';
-                $order->packed_at = now();
+                $order->packed_at = $order->packed_at ?: now();
+                if ($fromStatus === 'delivered') {
+                    $order->delivered_at = null;
+                }
                 if ($request->filled('courier_partner')) {
                     $order->courier_partner = trim((string) $request->courier_partner);
                 }
@@ -403,20 +406,25 @@ class AdminOrderController extends Controller
                 }
                 $order->save();
 
-                $packNote = $request->notes ?: 'Pouches inspected and sealed into protective shipping parcel.';
+                $packNote = $fromStatus === 'delivered'
+                    ? "Status reverted from Delivered back to Packed." . ($request->notes ? " Reason: {$request->notes}" : '')
+                    : ($request->notes ?: 'Pouches inspected and sealed into protective shipping parcel.');
                 if ($order->tracking_number) {
                     $packNote .= " Label AWB: {$order->tracking_number}" . ($order->courier_partner ? " ({$order->courier_partner})" : '') . '.';
                 }
 
                 $order->logStatusTransition(
                     'packed',
-                    'order_packed',
+                    $fromStatus === 'delivered' ? 'order_status_reverted' : 'order_packed',
                     $packNote,
                     $user ? $user->id : null
                 );
             } elseif ($newStatus === 'shipped') {
                 $order->status = 'shipped';
-                $order->shipped_at = now();
+                $order->shipped_at = $order->shipped_at ?: now();
+                if ($fromStatus === 'delivered') {
+                    $order->delivered_at = null;
+                }
                 $defaultCourier = $order->source === 'flipkart' ? 'Ekart Logistics' : 'Delhivery';
                 $order->courier_partner = $request->courier_partner ?: $order->courier_partner ?: $defaultCourier;
                 $order->tracking_number = $request->tracking_number ?: $order->tracking_number ?: \App\Services\DocumentNumberService::generateShipmentId();
@@ -426,10 +434,14 @@ class AdminOrderController extends Controller
                 }
                 $order->save();
 
+                $shipNote = $fromStatus === 'delivered'
+                    ? "Status reverted from Delivered back to In Transit (Shipped)." . ($request->notes ? " Reason: {$request->notes}" : '')
+                    : "Dispatched via {$order->courier_partner}. AWB / Tracking #: " . ($order->tracking_number ?: 'Pending') . ".";
+
                 $order->logStatusTransition(
                     'shipped',
-                    'order_shipped',
-                    "Dispatched via {$order->courier_partner}. AWB / Tracking #: " . ($order->tracking_number ?: 'Pending') . ".",
+                    $fromStatus === 'delivered' ? 'order_status_reverted' : 'order_shipped',
+                    $shipNote,
                     $user ? $user->id : null
                 );
             } elseif ($newStatus === 'delivered') {
