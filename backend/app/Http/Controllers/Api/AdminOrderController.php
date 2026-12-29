@@ -128,6 +128,86 @@ class AdminOrderController extends Controller
     }
 
     /**
+     * Update editable logistics / tracking fields (AWB, Courier Partner, Tracking URL, Admin Notes)
+     * without changing order lifecycle status.
+     */
+    public function update(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'tracking_number' => 'nullable|string|max:100',
+            'courier_partner' => 'nullable|string|max:100',
+            'tracking_url' => 'nullable|string|max:300',
+            'admin_notes' => 'nullable|string|max:1000',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $order = Order::findOrFail($id);
+        $user = auth()->user();
+
+        $oldTracking = $order->tracking_number;
+        $oldCourier = $order->courier_partner;
+
+        if ($request->has('tracking_number')) {
+            $newTracking = trim((string) $request->input('tracking_number'));
+            $order->tracking_number = $newTracking !== '' ? $newTracking : null;
+        }
+        if ($request->has('courier_partner')) {
+            $newCourier = trim((string) $request->input('courier_partner'));
+            $order->courier_partner = $newCourier !== '' ? $newCourier : ($order->source === 'flipkart' ? 'Ekart Logistics' : $order->courier_partner);
+        }
+        if ($request->filled('tracking_url')) {
+            $order->tracking_url = trim((string) $request->input('tracking_url'));
+        } elseif ($order->source === 'flipkart' && !empty($order->tracking_number)) {
+            $order->tracking_url = 'https://ekartlogistics.com/ekartlogistics-web/shipmenttrack/' . rawurlencode((string) $order->tracking_number);
+        } elseif ($request->has('tracking_url') && trim((string) $request->input('tracking_url')) === '') {
+            $order->tracking_url = null;
+        }
+
+        if ($request->has('admin_notes')) {
+            $order->admin_notes = $request->input('admin_notes');
+        }
+
+        $order->save();
+
+        if ($oldTracking !== $order->tracking_number || $oldCourier !== $order->courier_partner) {
+            $order->logStatusTransition(
+                $order->status,
+                'tracking_updated',
+                "Tracking updated: AWB " . ($oldTracking ?: 'None') . " → " . ($order->tracking_number ?: 'None')
+                    . ($order->courier_partner ? " ({$order->courier_partner})" : '') . '.',
+                $user ? $user->id : null
+            );
+
+            \App\Services\SecurityService::logAudit(
+                'order.tracking_updated',
+                'orders',
+                "Updated tracking for Order {$order->order_number}: " . ($order->tracking_number ?: 'Cleared'),
+                $user,
+                [
+                    'severity' => 'info',
+                    'target_type' => 'order',
+                    'target_id' => $order->id,
+                    'target_label' => $order->order_number,
+                    'request' => $request,
+                ]
+            );
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => "Tracking details updated for {$order->order_number}.",
+            'order' => $order->fresh(['items.variant', 'returnProcessor:id,name', 'statusLogs.user:id,name']),
+        ]);
+    }
+
+    /**
      * Verify Call & Accept Payment
      * Core user requirement: Staff calls customer to confirm, verifies UPI QR payment,
      * then accepts and transitions order to 'confirmed', automatically deducting shelf stock!

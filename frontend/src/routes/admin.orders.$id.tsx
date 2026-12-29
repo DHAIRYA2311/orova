@@ -27,6 +27,7 @@ import {
   ExternalLink,
   RotateCcw,
   QrCode,
+  Edit3,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ShippingSlipDocument } from '@/components/print/ShippingSlipDocument';
@@ -79,7 +80,8 @@ function AdminOrderDetailPage() {
   const [courierPartner, setCourierPartner] = useState('Delhivery');
   const [trackingNumber, setTrackingNumber] = useState('');
   const [trackingUrl, setTrackingUrl] = useState('');
-  const [webcamScanMode, setWebcamScanMode] = useState<'pack' | 'ship' | null>(null);
+  const [isEditingTracking, setIsEditingTracking] = useState(false);
+  const [webcamScanMode, setWebcamScanMode] = useState<'pack' | 'ship' | 'edit' | null>(null);
 
   // Modals State
   const [isPackingSlipOpen, setIsPackingSlipOpen] = useState(false);
@@ -147,6 +149,22 @@ function AdminOrderDetailPage() {
     },
     onError: (err: any) => {
       toast.error(err.response?.data?.message || 'Failed to update status.');
+    },
+  });
+
+  const updateTrackingMutation = useMutation({
+    mutationFn: async (payload: { tracking_number: string; courier_partner: string; tracking_url?: string }) => {
+      const res = await axios.patch(`/api/admin/orders/${id}`, payload);
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      toast.success(res.message || 'Tracking details updated!');
+      setIsEditingTracking(false);
+      queryClient.invalidateQueries({ queryKey: ['admin-order-detail', id] });
+      queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
+    },
+    onError: (err: any) => {
+      toast.error(err.response?.data?.message || 'Failed to update tracking code.');
     },
   });
 
@@ -1054,11 +1072,99 @@ function AdminOrderDetailPage() {
 
           {/* Card 4: Courier & Shipment Details */}
           <div className="bg-white rounded-2xl border border-gray-200/80 p-5 shadow-2xs space-y-3">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
-              <Truck className="w-3.5 h-3.5 text-[#541B2B]" />
-              <span>Shipment &amp; Logistics</span>
-            </span>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
+                <Truck className="w-3.5 h-3.5 text-[#541B2B]" />
+                <span>Shipment &amp; Logistics</span>
+              </span>
+              {!isEditingTracking && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCourierPartner(order.courier_partner || (order.source === 'flipkart' ? 'Ekart Logistics' : 'Delhivery'));
+                    setTrackingNumber(order.tracking_number || '');
+                    setTrackingUrl(order.tracking_url || '');
+                    setIsEditingTracking(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-stone-100 hover:bg-stone-200 text-[11px] font-bold text-[#541B2B] transition-colors"
+                >
+                  <Edit3 className="w-3 h-3" />
+                  <span>Edit Tracking</span>
+                </button>
+              )}
+            </div>
 
+            {isEditingTracking ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  updateTrackingMutation.mutate({
+                    courier_partner: courierPartner.trim(),
+                    tracking_number: trackingNumber.trim(),
+                    tracking_url: trackingUrl.trim(),
+                  });
+                }}
+                className="space-y-3 p-3.5 rounded-xl bg-stone-50 border border-stone-200"
+              >
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">Courier Partner</label>
+                  <input
+                    type="text"
+                    value={courierPartner}
+                    onChange={(e) => setCourierPartner(e.target.value)}
+                    placeholder="Ekart Logistics / Delhivery"
+                    className="w-full px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-xs focus:outline-none focus:border-[#541B2B]"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">AWB / Tracking Code</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={trackingNumber}
+                      onChange={(e) => setTrackingNumber(e.target.value)}
+                      placeholder="Scan or type tracking ID..."
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-gray-200 bg-white font-mono text-xs focus:outline-none focus:border-[#541B2B]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setWebcamScanMode('edit')}
+                      className="px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-[#541B2B]"
+                      title="Scan Tracking Barcode"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-gray-600 block mb-1">Tracking URL (Optional)</label>
+                  <input
+                    type="url"
+                    value={trackingUrl}
+                    onChange={(e) => setTrackingUrl(e.target.value)}
+                    placeholder={order.source === 'flipkart' ? 'Auto-set to Ekart tracking page' : 'https://...'}
+                    className="w-full px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-xs focus:outline-none focus:border-[#541B2B]"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingTracking(false)}
+                    className="px-3 py-1.5 rounded-lg border border-gray-200 bg-white text-[11px] font-semibold text-gray-600"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={updateTrackingMutation.isPending}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#541B2B] text-white text-[11px] font-bold hover:bg-[#3f1420] disabled:opacity-50"
+                  >
+                    {updateTrackingMutation.isPending ? 'Saving...' : 'Save Tracking'}
+                  </button>
+                </div>
+              </form>
+            ) : (
             <div className="space-y-2 text-xs">
               <div className="flex justify-between items-center">
                 <span className="text-gray-500">Courier Partner</span>
@@ -1093,6 +1199,7 @@ function AdminOrderDetailPage() {
                 </div>
               )}
             </div>
+            )}
 
             <div className="pt-2 border-t border-gray-100 flex flex-wrap items-center justify-between gap-2 text-[11px]">
               <Link
@@ -1569,7 +1676,13 @@ function AdminOrderDetailPage() {
 
       <BarcodeScanModal
         isOpen={Boolean(webcamScanMode)}
-        title={webcamScanMode === 'pack' ? 'Scan Label Tracking Barcode (Pack)' : 'Scan AWB / Tracking Barcode'}
+        title={
+          webcamScanMode === 'pack'
+            ? 'Scan Label Tracking Barcode (Pack)'
+            : webcamScanMode === 'edit'
+            ? 'Scan Updated Tracking Code'
+            : 'Scan AWB / Tracking Barcode'
+        }
         onClose={() => setWebcamScanMode(null)}
         onDetected={(val) => {
           setTrackingNumber(val);
