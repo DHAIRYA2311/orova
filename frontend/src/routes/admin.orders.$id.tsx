@@ -168,6 +168,21 @@ function AdminOrderDetailPage() {
     },
   });
 
+  const syncEkartMutation = useMutation({
+    mutationFn: async () => {
+      const res = await axios.post('/api/admin/orders/sync-ekart', { order_id: Number(id) });
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      toast.success(res?.message || 'Synced latest Ekart tracking.');
+      queryClient.invalidateQueries({ queryKey: ['admin-order-detail', id] });
+      queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
+    },
+    onError: (err: any) => {
+      toast.error(err.response?.data?.message || 'Could not reach Ekart tracking.');
+    },
+  });
+
   const processReturnMutation = useMutation({
     mutationFn: async (payload: any) => {
       const res = await axios.post(`/api/admin/orders/${id}/return`, payload);
@@ -863,42 +878,84 @@ function AdminOrderDetailPage() {
           )}
 
           {order.status === 'shipped' && (
-            <div className="bg-white rounded-2xl border border-emerald-200 p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <h3 className="font-bold text-sm text-emerald-950 flex items-center gap-2">
-                  <Truck className="w-4 h-4 text-emerald-600" />
-                  <span>In Transit via {order.courier_partner || 'Courier Partner'}</span>
-                </h3>
-                <p className="text-xs text-gray-600">
-                  AWB / Tracking #: <strong className="font-mono text-gray-900">{order.tracking_number}</strong>
-                </p>
-                {flipkartEkartUrl && (
-                  <p className="text-[11px] text-indigo-700">
-                    Flipkart Ekart live portal opens in a dedicated tab (Ekart restricts embedded iframes).
+            <div className="bg-white rounded-2xl border border-emerald-200 p-6 shadow-2xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="font-bold text-sm text-emerald-950 flex items-center gap-2">
+                    <Truck className="w-4 h-4 text-emerald-600" />
+                    <span>In Transit via {order.courier_partner || 'Courier Partner'}</span>
+                  </h3>
+                  <p className="text-xs text-gray-600">
+                    AWB / Tracking #: <strong className="font-mono text-gray-900">{order.tracking_number}</strong>
                   </p>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {flipkartEkartUrl && (
-                  <a
-                    href={flipkartEkartUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition-colors shadow-sm"
+                  {order.source === 'flipkart' && order.ekart_last_status && (
+                    <p className="text-xs font-semibold text-indigo-800">
+                      Live Ekart Milestone: {order.ekart_last_status}
+                      {order.ekart_last_city ? ` • ${order.ekart_last_city}` : ''}
+                      {order.ekart_last_synced_at
+                        ? ` (checked ${new Date(order.ekart_last_synced_at).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })})`
+                        : ''}
+                    </p>
+                  )}
+                  {flipkartEkartUrl && (
+                    <p className="text-[11px] text-gray-500">
+                      System auto-checks Ekart every hour and marks Delivered automatically once confirmed.
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {order.source === 'flipkart' && order.tracking_number && (
+                    <button
+                      type="button"
+                      onClick={() => syncEkartMutation.mutate()}
+                      disabled={syncEkartMutation.isPending}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50 text-xs font-bold text-indigo-800 hover:bg-indigo-100 transition-colors disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncEkartMutation.isPending ? 'animate-spin' : ''}`} />
+                      <span>{syncEkartMutation.isPending ? 'Checking...' : 'Check Ekart Now'}</span>
+                    </button>
+                  )}
+                  {flipkartEkartUrl && (
+                    <a
+                      href={flipkartEkartUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 transition-colors shadow-sm"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Track Live on Ekart</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => updateStatusMutation.mutate({ status: 'delivered' })}
+                    disabled={updateStatusMutation.isPending}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors shadow-sm"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Track Live on Ekart</span>
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => updateStatusMutation.mutate({ status: 'delivered' })}
-                  disabled={updateStatusMutation.isPending}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors shadow-sm"
-                >
-                  {updateStatusMutation.isPending ? 'Updating...' : 'Mark Package as Delivered'}
-                </button>
+                    {updateStatusMutation.isPending ? 'Updating...' : 'Mark Package as Delivered'}
+                  </button>
+                </div>
               </div>
+
+              {Array.isArray(order.ekart_tracking_events) && order.ekart_tracking_events.length > 0 && (
+                <div className="pt-3 border-t border-emerald-100 space-y-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                    Recent Ekart Tracking History ({order.ekart_tracking_events.length})
+                  </span>
+                  <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                    {[...order.ekart_tracking_events].reverse().slice(0, 6).map((ev: any, idx: number) => (
+                      <div key={idx} className="text-[11px] flex items-center justify-between gap-2 text-gray-700 bg-stone-50 px-2.5 py-1.5 rounded-lg">
+                        <span className="font-medium truncate">
+                          {ev.statusDetails}{ev.city ? ` (${ev.city})` : ''}
+                        </span>
+                        <span className="font-mono text-[10px] text-gray-400 shrink-0">
+                          {ev.date ? new Date(Number(ev.date)).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

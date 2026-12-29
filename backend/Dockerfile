@@ -49,5 +49,6 @@ CMD sh -c ' \
   php artisan view:cache && \
   chown -R www-data:www-data storage bootstrap/cache && \
   chmod -R 775 storage bootstrap/cache && \
+  su -s /bin/sh www-data -c "php artisan schedule:work >> storage/logs/schedule.log 2>&1 &" && \
   apache2-foreground \
 '

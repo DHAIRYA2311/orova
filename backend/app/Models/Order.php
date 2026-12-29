@@ -58,6 +58,10 @@ class Order extends Model
         'courier_partner',
         'tracking_number',
         'tracking_url',
+        'ekart_last_status',
+        'ekart_last_city',
+        'ekart_last_synced_at',
+        'ekart_tracking_events',
         'customer_notes',
         'admin_notes',
         'source',
@@ -82,6 +86,8 @@ class Order extends Model
         'delivered_at' => 'datetime',
         'cancelled_at' => 'datetime',
         'returned_at' => 'datetime',
+        'ekart_last_synced_at' => 'datetime',
+        'ekart_tracking_events' => 'array',
     ];
 
     public function customer(): BelongsTo

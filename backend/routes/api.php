@@ -112,6 +112,9 @@ Route::get('/settings', [AdminSettingController::class, 'publicSettings']);
 // One-time browser database seed endpoint (protected by SEED_SECRET_KEY)
 Route::get('/setup/seed', [SystemSetupController::class, 'seed'])->middleware('throttle:5,1');
 
+// Optional hourly cron webhook for Ekart delivery check
+Route::get('/cron/ekart-sync', [AdminOrderController::class, 'cronEkartSync'])->middleware('throttle:12,60');
+
 /*
 |--------------------------------------------------------------------------
 | Phase 2, 3, 4, 5, 6, 7 & 8: Admin & Manager Protected Operations
@@ -155,6 +158,7 @@ Route::middleware(['auth:sanctum', 'role:admin,manager'])->prefix('admin')->grou
     // Phase 5: Orders & Fulfillment Engine
     Route::post('orders/import-flipkart', [AdminOrderController::class, 'importFlipkartCsv']);
     Route::post('orders/scan-dispatch', [AdminOrderController::class, 'scanDispatch']);
+    Route::post('orders/sync-ekart', [AdminOrderController::class, 'syncEkart']);
     Route::apiResource('orders', AdminOrderController::class);
     Route::post('orders/{id}/verify-call-payment', [AdminOrderController::class, 'verifyCallAndPayment']);
     Route::patch('orders/{id}/status', [AdminOrderController::class, 'updateStatus']);

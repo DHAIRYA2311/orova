@@ -1317,4 +1317,59 @@ class AdminOrderController extends Controller
             ]);
         });
     }
+
+    /**
+     * Manually trigger live Ekart tracking check for one Flipkart shipped order or all shipped Flipkart orders.
+     */
+    public function syncEkart(Request $request)
+    {
+        $orderId = $request->filled('order_id') ? (int) $request->input('order_id') : null;
+        $user = auth()->user();
+
+        $summary = \App\Services\EkartTrackingService::syncShippedFlipkartOrders(
+            $orderId,
+            $user ? $user->id : null
+        );
+
+        $singleOrder = $orderId
+            ? Order::with(['items.product', 'items.variant', 'callVerifier:id,name', 'paymentVerifier:id,name', 'returnProcessor:id,name', 'statusLogs.user:id,name'])->find($orderId)
+            : null;
+
+        return response()->json([
+            'success' => true,
+            'message' => $summary['checked'] === 0
+                ? 'No active in-transit (shipped) Flipkart orders with tracking numbers found.'
+                : "Checked {$summary['checked']} Ekart shipment(s): {$summary['delivered']} marked Delivered, {$summary['in_transit']} still in transit" . ($summary['failed'] > 0 ? ", {$summary['failed']} unavailable." : '.'),
+            'summary' => $summary,
+            'order' => $singleOrder,
+        ]);
+    }
+
+    /**
+     * Public hourly cron hook for external uptime pingers (rate-limited + cooldown protected).
+     */
+    public function cronEkartSync(Request $request)
+    {
+        $configuredKey = env('CRON_SECRET_KEY') ?: env('SEED_SECRET_KEY');
+        if ($configuredKey && $request->query('key') && ! hash_equals((string) $configuredKey, (string) $request->query('key'))) {
+            return response()->json(['message' => 'Invalid cron key'], 403);
+        }
+
+        $lockKey = 'orova_ekart_cron_cooldown';
+        if (\Illuminate\Support\Facades\Cache::store('file')->has($lockKey) && ! $request->boolean('force')) {
+            return response()->json([
+                'success' => true,
+                'skipped' => true,
+                'message' => 'Ekart sync recently ran (cooldown active).',
+            ]);
+        }
+
+        \Illuminate\Support\Facades\Cache::store('file')->put($lockKey, now()->toIso8601String(), 1800);
+        $summary = \App\Services\EkartTrackingService::syncShippedFlipkartOrders();
+
+        return response()->json([
+            'success' => true,
+            'summary' => $summary,
+        ]);
+    }
 }

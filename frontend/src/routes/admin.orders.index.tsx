@@ -237,6 +237,20 @@ function AdminOrdersPage() {
     },
   });
 
+  const syncEkartMutation = useMutation({
+    mutationFn: async () => {
+      const res = await axios.post('/api/admin/orders/sync-ekart');
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      toast.success(res?.message || 'Ekart shipment check finished.');
+      queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
+    },
+    onError: (err: any) => {
+      toast.error(err.response?.data?.message || 'Failed to sync Ekart statuses.');
+    },
+  });
+
   // Export CSV
   const handleExportCSV = () => {
     if (orders.length === 0) {
@@ -308,6 +322,17 @@ function AdminOrdersPage() {
           >
             <Download className="w-3.5 h-3.5 text-gray-400" />
             <span>Export CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => syncEkartMutation.mutate()}
+            disabled={syncEkartMutation.isPending}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-200 bg-indigo-50 text-xs font-bold text-indigo-800 hover:bg-indigo-100 transition-colors shadow-2xs disabled:opacity-50"
+            title="Check Ekart live status for all shipped Flipkart orders"
+          >
+            <Truck className={`w-3.5 h-3.5 ${syncEkartMutation.isPending ? 'animate-pulse' : ''}`} />
+            <span>{syncEkartMutation.isPending ? 'Syncing Ekart...' : 'Sync Ekart'}</span>
           </button>
 
           <button
@@ -684,6 +709,11 @@ function AdminOrdersPage() {
                           }`} />
                           <span className="capitalize">{o.status.replace('_', ' ')}</span>
                         </span>
+                        {o.source === 'flipkart' && o.ekart_last_status && (
+                          <div className="text-[10px] font-medium text-indigo-700 mt-1 max-w-[145px] truncate" title={o.ekart_last_status}>
+                            {o.ekart_last_status}{o.ekart_last_city ? ` • ${o.ekart_last_city}` : ''}
+                          </div>
+                        )}
                       </td>
 
                       {/* Actions */}

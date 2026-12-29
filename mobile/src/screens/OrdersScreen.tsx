@@ -255,6 +255,19 @@ export function OrdersScreen() {
     },
   });
 
+  const syncEkartMutation = useMutation({
+    mutationFn: async (orderId?: number) => {
+      const res = await api.post('/api/admin/orders/sync-ekart', orderId ? { order_id: orderId } : {});
+      return res.data;
+    },
+    onSuccess: (res: any) => {
+      queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
+      if (res?.order) setActiveOrder(res.order);
+      Alert.alert('Ekart Sync', res?.message || 'Ekart shipment statuses synced.');
+    },
+    onError: (err: any) => Alert.alert('Sync Failed', extractApiError(err, 'Could not sync Ekart status.')),
+  });
+
   const processReturnMutation = useMutation({
     mutationFn: async ({ id, payload }: { id: number; payload: any }) => {
       const res = await api.post(`/api/admin/orders/${id}/return`, payload);
@@ -483,6 +496,16 @@ export function OrdersScreen() {
             </Pressable>
           );
         })}
+        <Pressable
+          onPress={() => {
+            if (!syncEkartMutation.isPending) syncEkartMutation.mutate(undefined);
+          }}
+          style={[styles.pill, { backgroundColor: COLORS.indigoBg, borderColor: '#C7D2FE' }]}
+        >
+          <Text style={[styles.pillText, { color: COLORS.indigo }]}>
+            {syncEkartMutation.isPending ? 'Syncing Ekart...' : 'Sync Ekart'}
+          </Text>
+        </Pressable>
       </ScrollView>
 
       {/* Orders List */}
@@ -514,6 +537,11 @@ export function OrdersScreen() {
                 {(o.items || []).length} items • {formatDateTime(o.created_at)}
               </Text>
             </View>
+            {o.source === 'flipkart' && o.ekart_last_status ? (
+              <Text style={{ fontSize: 11, color: COLORS.indigo, fontWeight: '700', marginTop: 4 }} numberOfLines={1}>
+                Ekart: {o.ekart_last_status}{o.ekart_last_city ? ` • ${o.ekart_last_city}` : ''}
+              </Text>
+            ) : null}
             {(() => {
               const ekartUrl = getFlipkartEkartTrackUrl(o);
               if (!ekartUrl) return null;
@@ -873,20 +901,37 @@ export function OrdersScreen() {
                 {activeOrder.status === 'shipped' && !returnMode && (
                   <Card>
                     <Text style={styles.sectionLbl}>In Transit &amp; Delivery</Text>
+                    {activeOrder.source === 'flipkart' && activeOrder.ekart_last_status ? (
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.indigo, marginBottom: 8 }}>
+                        Ekart: {activeOrder.ekart_last_status}
+                        {activeOrder.ekart_last_city ? ` • ${activeOrder.ekart_last_city}` : ''}
+                      </Text>
+                    ) : null}
                     {(() => {
                       const ekartUrl = getFlipkartEkartTrackUrl(activeOrder);
                       if (!ekartUrl) return null;
                       return (
-                        <View style={{ marginBottom: 10 }}>
+                        <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
                           <Btn
-                            title={`Live Ekart Tracking (${activeOrder.tracking_number})`}
+                            title="Check Ekart"
+                            icon="refresh-outline"
+                            variant="outline"
+                            compact
+                            loading={syncEkartMutation.isPending}
+                            onPress={() => syncEkartMutation.mutate(activeOrder.id)}
+                            style={{ flex: 1 }}
+                          />
+                          <Btn
+                            title="Live Ekart Page"
                             icon="navigate-outline"
                             variant="secondary"
+                            compact
                             onPress={() => {
                               setWebLoading(true);
                               setWebViewKey((k) => k + 1);
                               setDetailTrackUrl(ekartUrl);
                             }}
+                            style={{ flex: 1 }}
                           />
                         </View>
                       );
