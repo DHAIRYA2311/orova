@@ -287,7 +287,7 @@ export function AnimatedSplash({
 
       <View style={styles.footerWrap}>
         <View style={styles.footerRule} />
-        <Text style={styles.footerTag}>OROVA Artisanal Dehydrated Foods</Text>
+        <Text style={styles.footerTag}>Maruti Dryo Foods</Text>
       </View>
     </Animated.View>
   );
