@@ -3,8 +3,10 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  KeyboardAvoidingView,
   Linking,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -13,6 +15,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as DocumentPicker from 'expo-document-picker';
@@ -27,6 +30,7 @@ import {
   EmptyState,
   Field,
   MetricBox,
+  ScreenModal,
   SelectPickerField,
 } from '../components/Ui';
 import {
@@ -410,15 +414,16 @@ export function OrdersScreen() {
   const [fkPaymentMethod, setFkPaymentMethod] = useState<'marketplace_prepaid' | 'cod'>('marketplace_prepaid');
   const [fkOrderStatus, setFkOrderStatus] = useState<'packed' | 'shipped' | 'confirmed' | 'delivered'>('packed');
   const [fkTotalAmount, setFkTotalAmount] = useState('');
+  const [fkMarketplaceFee, setFkMarketplaceFee] = useState('0');
   const [fkCustName, setFkCustName] = useState('');
   const [fkCustPhone, setFkCustPhone] = useState('');
   const [fkAddress, setFkAddress] = useState('');
   const [fkCity, setFkCity] = useState('');
   const [fkState, setFkState] = useState('');
   const [fkPincode, setFkPincode] = useState('');
-  const [fkVariantId, setFkVariantId] = useState('');
-  const [fkQty, setFkQty] = useState('1');
-  const [fkUnitPrice, setFkUnitPrice] = useState('');
+  const [fkItems, setFkItems] = useState<Array<{ product_variant_id: string; quantity: string; unit_price: string }>>([]);
+  const [fkRawText, setFkRawText] = useState('');
+  const [fkShowRawText, setFkShowRawText] = useState(false);
   const [fkReplaceItems, setFkReplaceItems] = useState(true);
   const [fkAttaching, setFkAttaching] = useState(false);
 
@@ -463,6 +468,9 @@ export function OrdersScreen() {
       setFkPaymentMethod(p.payment_method === 'cod' ? 'cod' : 'marketplace_prepaid');
       setFkOrderStatus(p.tracking_number ? 'packed' : 'confirmed');
       setFkTotalAmount(p.total_amount ? String(p.total_amount) : '');
+      setFkMarketplaceFee('0');
+      setFkRawText(p.raw_text_preview || '');
+      setFkShowRawText(false);
       setFkCustName(p.customer_name || '');
       setFkCustPhone(p.customer_phone || '');
       setFkAddress(p.shipping_address || '');
@@ -470,15 +478,25 @@ export function OrdersScreen() {
       setFkState(p.shipping_state || '');
       setFkPincode(p.shipping_pincode || '');
 
-      const firstItem = Array.isArray(p.matched_items) ? p.matched_items[0] : null;
-      if (firstItem) {
-        setFkVariantId(String(firstItem.product_variant_id));
-        setFkQty(String(firstItem.quantity || 1));
-        setFkUnitPrice(String(firstItem.unit_price || ''));
+      const matched = Array.isArray(p.matched_items) ? p.matched_items : [];
+      if (matched.length > 0) {
+        setFkItems(
+          matched.map((m: any) => ({
+            product_variant_id: String(m.product_variant_id),
+            quantity: String(m.quantity || 1),
+            unit_price: String(m.unit_price || ''),
+          }))
+        );
       } else if (variantOptions[0]) {
-        setFkVariantId(variantOptions[0].value);
-        setFkQty('1');
-        setFkUnitPrice(p.total_amount ? String(p.total_amount) : String(variantOptions[0].price));
+        setFkItems([
+          {
+            product_variant_id: variantOptions[0].value,
+            quantity: '1',
+            unit_price: p.total_amount ? String(p.total_amount) : String(variantOptions[0].price),
+          },
+        ]);
+      } else {
+        setFkItems([{ product_variant_id: '', quantity: '1', unit_price: '' }]);
       }
     } catch (err: any) {
       Alert.alert('PDF Parse Failed', extractApiError(err, err?.message || 'Could not extract Flipkart PDF.'));
@@ -492,8 +510,15 @@ export function OrdersScreen() {
       Alert.alert('PDF Required', 'Tap Pick Flipkart PDF first.');
       return;
     }
-    if (!fkExistingOrder && !fkVariantId) {
-      Alert.alert('SKU Required', 'Select a Product Variant / SKU.');
+    const validItems = fkItems
+      .filter((it) => Boolean(it.product_variant_id))
+      .map((it) => ({
+        product_variant_id: Number(it.product_variant_id),
+        quantity: Math.max(1, Number(it.quantity || 1)),
+        unit_price: it.unit_price ? Number(it.unit_price) : undefined,
+      }));
+    if (!fkExistingOrder && validItems.length === 0) {
+      Alert.alert('SKU Required', 'Select at least one Product Variant / SKU.');
       return;
     }
     setFkPdfSaving(true);
@@ -512,6 +537,7 @@ export function OrdersScreen() {
       fd.append('payment_method', fkPaymentMethod);
       fd.append('status', fkOrderStatus);
       if (fkTotalAmount.trim()) fd.append('total_amount', fkTotalAmount.trim());
+      fd.append('marketplace_fee', fkMarketplaceFee.trim() || '0');
       fd.append('customer_name', fkCustName.trim());
       fd.append('customer_phone', fkCustPhone.trim());
       fd.append('shipping_address', fkAddress.trim());
@@ -519,17 +545,8 @@ export function OrdersScreen() {
       fd.append('shipping_state', fkState.trim());
       fd.append('shipping_pincode', fkPincode.trim());
       fd.append('replace_items', fkReplaceItems ? '1' : '0');
-      if (fkVariantId) {
-        fd.append(
-          'items',
-          JSON.stringify([
-            {
-              product_variant_id: Number(fkVariantId),
-              quantity: Math.max(1, Number(fkQty || 1)),
-              unit_price: fkUnitPrice ? Number(fkUnitPrice) : undefined,
-            },
-          ])
-        );
+      if (validItems.length > 0) {
+        fd.append('items', JSON.stringify(validItems));
       }
 
       const token = getAuthToken();
@@ -648,14 +665,14 @@ export function OrdersScreen() {
         <MetricBox label="Today Sales" value={formatCurrency(metrics.today_sales_value)} accent={COLORS.burgundy} />
       </View>
 
-      {/* Toolbar */}
+      {/* Search Row */}
       <View style={styles.toolbar}>
         <View style={styles.searchWrap}>
           <Ionicons name="search" size={16} color={COLORS.subtle} />
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Order #, Phone, AWB..."
+            placeholder="Search Order #, Flipkart OD#, Phone, AWB..."
             placeholderTextColor={COLORS.subtle}
             style={styles.searchInput}
           />
@@ -666,11 +683,16 @@ export function OrdersScreen() {
           ) : null}
         </View>
         <Btn title="" icon="qr-code-outline" variant="outline" compact onPress={() => setScannerOpen(true)} />
+      </View>
+
+      {/* Prominent Quick Action Row */}
+      <View style={styles.quickActionRow}>
         <Btn
           title="Dispatch"
           icon="barcode-outline"
           variant="orange"
           compact
+          style={{ flex: 1 }}
           onPress={() => {
             scanLockRef.current = false;
             setScannerArmed(false);
@@ -683,6 +705,30 @@ export function OrdersScreen() {
             if (!cameraPermission?.granted) {
               requestCameraPermission();
             }
+          }}
+        />
+        <Btn
+          title="FK PDF"
+          icon="document-text-outline"
+          variant="secondary"
+          compact
+          style={{ flex: 1 }}
+          onPress={() => {
+            setFkPdfFile(null);
+            setFkExistingOrder(null);
+            setFkRawText('');
+            setFkPdfModalOpen(true);
+          }}
+        />
+        <Btn
+          title={syncEkartMutation.isPending ? 'Syncing...' : 'Sync Ekart'}
+          icon="refresh-outline"
+          variant="outline"
+          compact
+          style={{ flex: 1 }}
+          loading={syncEkartMutation.isPending}
+          onPress={() => {
+            if (!syncEkartMutation.isPending) syncEkartMutation.mutate(undefined);
           }}
         />
         <Btn
@@ -744,26 +790,6 @@ export function OrdersScreen() {
             </Pressable>
           );
         })}
-        <Pressable
-          onPress={() => {
-            setFkPdfFile(null);
-            setFkExistingOrder(null);
-            setFkPdfModalOpen(true);
-          }}
-          style={[styles.pill, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}
-        >
-          <Text style={[styles.pillText, { color: '#1D4ED8' }]}>+ FK PDF</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => {
-            if (!syncEkartMutation.isPending) syncEkartMutation.mutate(undefined);
-          }}
-          style={[styles.pill, { backgroundColor: COLORS.indigoBg, borderColor: '#C7D2FE' }]}
-        >
-          <Text style={[styles.pillText, { color: COLORS.indigo }]}>
-            {syncEkartMutation.isPending ? 'Syncing Ekart...' : 'Sync Ekart'}
-          </Text>
-        </Pressable>
       </ScrollView>
 
       {/* Orders List */}
@@ -842,7 +868,8 @@ export function OrdersScreen() {
           }
         }}
       >
-        <View style={styles.modalScreen}>
+        <SafeAreaView style={styles.modalScreen} edges={['top', 'bottom']}>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
           {detailTrackUrl ? (
             <View style={{ flex: 1 }}>
               <View style={styles.modalHeader}>
@@ -1532,20 +1559,13 @@ export function OrdersScreen() {
           </ScrollView>
           </>
           )}
-        </View>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
       </Modal>
 
       {/* Quick Create Manual / Flipkart Order Modal */}
-      <Modal visible={createOpen} animationType="slide" onRequestClose={() => setCreateOpen(false)}>
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Create Manual / Flipkart Order</Text>
-            <Pressable onPress={() => setCreateOpen(false)}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
-
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+      <ScreenModal visible={createOpen} title="Create Manual / Flipkart Order" onClose={() => setCreateOpen(false)}>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
             <SelectPickerField
               label="Order Channel"
               value={orderSource}
@@ -1617,8 +1637,7 @@ export function OrdersScreen() {
               onPress={handleCreateOrder}
             />
           </ScrollView>
-        </View>
-      </Modal>
+      </ScreenModal>
 
       <BarcodeScannerModal
         visible={scannerOpen}
@@ -1628,63 +1647,53 @@ export function OrdersScreen() {
       />
 
       {/* Quick In-App Ekart WebView Modal from Orders List */}
-      <Modal
+      <ScreenModal
         visible={Boolean(listTrackOrder)}
-        animationType="slide"
-        onRequestClose={() => setListTrackOrder(null)}
+        title="Live Ekart Tracking"
+        subtitle={listTrackOrder?.orderNumber}
+        onClose={() => setListTrackOrder(null)}
+        headerRight={
+          <>
+            <Pressable
+              onPress={() => {
+                setWebLoading(true);
+                setWebViewKey((k) => k + 1);
+              }}
+              style={{ padding: 4 }}
+            >
+              <Ionicons name="refresh" size={20} color={COLORS.burgundy} />
+            </Pressable>
+            {listTrackOrder?.url ? (
+              <Pressable onPress={() => Linking.openURL(listTrackOrder.url)} style={{ padding: 4 }}>
+                <Ionicons name="open-outline" size={20} color={COLORS.burgundy} />
+              </Pressable>
+            ) : null}
+          </>
+        }
       >
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.modalTitle}>Live Ekart Tracking</Text>
-              <Text style={{ fontSize: 11, color: COLORS.muted }} numberOfLines={1}>
-                {listTrackOrder?.orderNumber}
+        <View style={{ flex: 1, backgroundColor: '#fff' }}>
+          {webLoading ? (
+            <View style={styles.webLoadingStrip}>
+              <ActivityIndicator size="small" color={COLORS.burgundy} />
+              <Text style={{ fontSize: 11, color: COLORS.burgundy, fontWeight: '700' }}>
+                Loading Ekart Live Tracking...
               </Text>
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <Pressable
-                onPress={() => {
-                  setWebLoading(true);
-                  setWebViewKey((k) => k + 1);
-                }}
-                style={{ padding: 4 }}
-              >
-                <Ionicons name="refresh" size={20} color={COLORS.burgundy} />
-              </Pressable>
-              {listTrackOrder?.url ? (
-                <Pressable onPress={() => Linking.openURL(listTrackOrder.url)} style={{ padding: 4 }}>
-                  <Ionicons name="open-outline" size={20} color={COLORS.burgundy} />
-                </Pressable>
-              ) : null}
-              <Pressable onPress={() => setListTrackOrder(null)} style={{ padding: 4 }}>
-                <Ionicons name="close" size={24} color={COLORS.charcoal} />
-              </Pressable>
-            </View>
-          </View>
-          <View style={{ flex: 1, backgroundColor: '#fff' }}>
-            {webLoading ? (
-              <View style={styles.webLoadingStrip}>
-                <ActivityIndicator size="small" color={COLORS.burgundy} />
-                <Text style={{ fontSize: 11, color: COLORS.burgundy, fontWeight: '700' }}>
-                  Loading Ekart Live Tracking...
-                </Text>
-              </View>
-            ) : null}
-            {listTrackOrder?.url ? (
-              <WebView
-                key={webViewKey}
-                source={{ uri: listTrackOrder.url }}
-                onLoadStart={() => setWebLoading(true)}
-                onLoadEnd={() => setWebLoading(false)}
-                startInLoadingState
-                javaScriptEnabled
-                domStorageEnabled
-                style={{ flex: 1 }}
-              />
-            ) : null}
-          </View>
+          ) : null}
+          {listTrackOrder?.url ? (
+            <WebView
+              key={webViewKey}
+              source={{ uri: listTrackOrder.url }}
+              onLoadStart={() => setWebLoading(true)}
+              onLoadEnd={() => setWebLoading(false)}
+              startInLoadingState
+              javaScriptEnabled
+              domStorageEnabled
+              style={{ flex: 1 }}
+            />
+          ) : null}
         </View>
-      </Modal>
+      </ScreenModal>
 
       {/* Continuous Rapid Scan-to-Dispatch Modal */}
       <Modal
@@ -1692,7 +1701,7 @@ export function OrdersScreen() {
         animationType="slide"
         onRequestClose={() => setDispatchScannerOpen(false)}
       >
-        <View style={styles.dispatchCamRoot}>
+        <SafeAreaView style={styles.dispatchCamRoot} edges={['top', 'bottom']}>
           <View style={styles.dispatchCamHeader}>
             <View style={{ flex: 1 }}>
               <Text style={{ color: '#fff', fontWeight: '800', fontSize: 16 }}>
@@ -1943,134 +1952,209 @@ export function OrdersScreen() {
                 ))}
             </ScrollView>
           )}
-        </View>
+        </SafeAreaView>
       </Modal>
 
-      {/* Import Flipkart Label & Invoice PDF Modal */}
-      <Modal visible={fkPdfModalOpen} animationType="slide" onRequestClose={() => setFkPdfModalOpen(false)}>
-        <View style={{ flex: 1, backgroundColor: COLORS.bg, paddingTop: 42 }}>
-          <View style={styles.modalHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.modalTitle}>Import Flipkart Label &amp; Invoice PDF</Text>
-              <Text style={{ fontSize: 11, color: COLORS.muted }}>
-                Auto-parses 1-page Flipkart PDF &amp; saves original Label + Invoice
-              </Text>
-            </View>
-            <Pressable onPress={() => setFkPdfModalOpen(false)} style={{ padding: 4 }}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
+      {/* Import Flipkart Label & Invoice PDF Modal (Multi-SKU + SafeArea) */}
+      <ScreenModal
+        visible={fkPdfModalOpen}
+        title="Import Flipkart Label & Invoice PDF"
+        subtitle="Auto-parses 1-page Flipkart PDF & saves original Label + Invoice"
+        onClose={() => setFkPdfModalOpen(false)}
+      >
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+          <Btn
+            title={fkPdfFile ? `Picked: ${fkPdfFile.name}` : 'Pick Flipkart PDF from Phone'}
+            icon="document-attach-outline"
+            variant="secondary"
+            loading={fkPdfParsing}
+            onPress={pickAndParseFlipkartPdf}
+            style={{ marginBottom: 14 }}
+          />
 
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
-            <Btn
-              title={fkPdfFile ? `Picked: ${fkPdfFile.name}` : 'Pick Flipkart PDF from Phone'}
-              icon="document-attach-outline"
-              variant="secondary"
-              loading={fkPdfParsing}
-              onPress={pickAndParseFlipkartPdf}
-              style={{ marginBottom: 14 }}
-            />
-
-            {fkPdfFile && !fkPdfParsing ? (
-              <>
-                {fkExistingOrder ? (
-                  <Card style={{ backgroundColor: COLORS.amberBg, borderColor: '#FDE68A' }}>
-                    <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.amber }}>
-                      OVERWRITE MATCH: {fkExistingOrder.order_number}
+          {fkPdfFile && !fkPdfParsing ? (
+            <>
+              {fkExistingOrder ? (
+                <Card style={{ backgroundColor: COLORS.amberBg, borderColor: '#FDE68A' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.amber }}>
+                    OVERWRITE MATCH: {fkExistingOrder.order_number}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: COLORS.charcoal, marginTop: 3 }}>
+                    Saving will update this existing order and attach Flipkart’s Label &amp; Invoice PDFs cleanly.
+                  </Text>
+                  <Pressable
+                    onPress={() => setFkReplaceItems((v) => !v)}
+                    style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}
+                  >
+                    <Ionicons
+                      name={fkReplaceItems ? 'checkbox' : 'square-outline'}
+                      size={18}
+                      color={COLORS.burgundy}
+                    />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.charcoal }}>
+                      Overwrite SKU items too
                     </Text>
-                    <Text style={{ fontSize: 11, color: COLORS.charcoal, marginTop: 3 }}>
-                      Saving will update this existing order and attach Flipkart’s Label &amp; Invoice PDFs cleanly.
-                    </Text>
-                    <Pressable
-                      onPress={() => setFkReplaceItems((v) => !v)}
-                      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}
-                    >
-                      <Ionicons
-                        name={fkReplaceItems ? 'checkbox' : 'square-outline'}
-                        size={18}
-                        color={COLORS.burgundy}
-                      />
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.charcoal }}>
-                        Overwrite SKU items too
-                      </Text>
-                    </Pressable>
-                  </Card>
-                ) : null}
-
-                <Card>
-                  <Field label="Flipkart Order ID (OD...)" value={fkExtOrderId} onChangeText={setFkExtOrderId} />
-                  <Field label="AWB / Tracking ID (FMPP...)" value={fkTracking} onChangeText={setFkTracking} />
-                  <Field label="Courier Partner" value={fkCourier} onChangeText={setFkCourier} />
-                  <Field label="Flipkart Invoice No" value={fkInvoiceNo} onChangeText={setFkInvoiceNo} />
-                  <Field label="Order Date (YYYY-MM-DD)" value={fkOrderDate} onChangeText={setFkOrderDate} placeholder="2026-12-29" />
-
-                  <SelectPickerField
-                    label="Order Status"
-                    value={fkOrderStatus}
-                    options={[
-                      { value: 'packed', label: 'Packed (RTD)' },
-                      { value: 'shipped', label: 'Shipped (In Transit)' },
-                      { value: 'delivered', label: 'Delivered (Past Order)' },
-                      { value: 'confirmed', label: 'Confirmed' },
-                    ]}
-                    onSelect={(v) => setFkOrderStatus(v as any)}
-                  />
-                  <SelectPickerField
-                    label="Payment Mode"
-                    value={fkPaymentMethod}
-                    options={[
-                      { value: 'marketplace_prepaid', label: 'Flipkart Prepaid' },
-                      { value: 'cod', label: 'Cash on Delivery (COD)' },
-                    ]}
-                    onSelect={(v) => setFkPaymentMethod(v as any)}
-                  />
-                  <Field label="Grand Total (₹)" value={fkTotalAmount} onChangeText={setFkTotalAmount} keyboardType="numeric" />
+                  </Pressable>
                 </Card>
+              ) : null}
 
-                <Card>
-                  <Text style={styles.sectionLbl}>Buyer &amp; Product SKU</Text>
-                  <Field label="Customer Name" value={fkCustName} onChangeText={setFkCustName} />
-                  <Field label="Address" value={fkAddress} onChangeText={setFkAddress} />
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <View style={{ flex: 1 }}>
-                      <Field label="City" value={fkCity} onChangeText={setFkCity} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Field label="PIN Code" value={fkPincode} onChangeText={setFkPincode} />
-                    </View>
-                  </View>
-                  <SelectPickerField
-                    label="Matched Variant / SKU"
-                    value={fkVariantId}
-                    options={variantOptions}
-                    onSelect={(v) => {
-                      setFkVariantId(v);
-                      const m = variantOptions.find((o) => o.value === v);
-                      if (m && !fkUnitPrice) setFkUnitPrice(String(m.price));
-                    }}
-                  />
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
-                    <View style={{ flex: 1 }}>
-                      <Field label="Qty" value={fkQty} onChangeText={setFkQty} keyboardType="numeric" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Field label="Unit Price (₹)" value={fkUnitPrice} onChangeText={setFkUnitPrice} keyboardType="numeric" />
-                    </View>
-                  </View>
-                </Card>
+              <Card>
+                <Field label="Flipkart Order ID (OD...)" value={fkExtOrderId} onChangeText={setFkExtOrderId} />
+                <Field label="AWB / Tracking ID (FMPP...)" value={fkTracking} onChangeText={setFkTracking} />
+                <Field label="Courier Partner" value={fkCourier} onChangeText={setFkCourier} />
+                <Field label="Flipkart Invoice No" value={fkInvoiceNo} onChangeText={setFkInvoiceNo} />
+                <Field label="Order Date (YYYY-MM-DD)" value={fkOrderDate} onChangeText={setFkOrderDate} placeholder="2026-12-29" />
 
-                <Btn
-                  title={fkExistingOrder ? 'Overwrite Order & Save Flipkart PDFs' : 'Create Order & Save Flipkart PDFs'}
-                  icon="checkmark-circle-outline"
-                  variant="primary"
-                  loading={fkPdfSaving}
-                  onPress={handleCommitFlipkartPdf}
+                <SelectPickerField
+                  label="Order Status"
+                  value={fkOrderStatus}
+                  options={[
+                    { value: 'packed', label: 'Packed (RTD)' },
+                    { value: 'shipped', label: 'Shipped (In Transit)' },
+                    { value: 'delivered', label: 'Delivered (Past Order)' },
+                    { value: 'confirmed', label: 'Confirmed' },
+                  ]}
+                  onSelect={(v) => setFkOrderStatus(v as any)}
                 />
-              </>
-            ) : null}
-          </ScrollView>
-        </View>
-      </Modal>
+                <SelectPickerField
+                  label="Payment Mode"
+                  value={fkPaymentMethod}
+                  options={[
+                    { value: 'marketplace_prepaid', label: 'Flipkart Prepaid' },
+                    { value: 'cod', label: 'Cash on Delivery (COD)' },
+                  ]}
+                  onSelect={(v) => setFkPaymentMethod(v as any)}
+                />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <Field label="Grand Total (₹)" value={fkTotalAmount} onChangeText={setFkTotalAmount} keyboardType="numeric" />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Field label="FK Fee / Comm. (₹)" value={fkMarketplaceFee} onChangeText={setFkMarketplaceFee} keyboardType="numeric" />
+                  </View>
+                </View>
+              </Card>
+
+              <Card>
+                <Text style={styles.sectionLbl}>Buyer &amp; Shipping Address</Text>
+                <Field label="Customer Name" value={fkCustName} onChangeText={setFkCustName} />
+                <Field label="Phone (If unmasked)" value={fkCustPhone} onChangeText={setFkCustPhone} keyboardType="phone-pad" />
+                <Field label="Address" value={fkAddress} onChangeText={setFkAddress} />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flex: 1 }}>
+                    <Field label="City" value={fkCity} onChangeText={setFkCity} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Field label="PIN Code" value={fkPincode} onChangeText={setFkPincode} keyboardType="numeric" />
+                  </View>
+                </View>
+              </Card>
+
+              <Card>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <Text style={[styles.sectionLbl, { marginBottom: 0 }]}>Product Variants / SKUs ({fkItems.length})</Text>
+                  <Btn
+                    title="+ SKU"
+                    compact
+                    variant="outline"
+                    onPress={() =>
+                      setFkItems((prev) => [
+                        ...prev,
+                        {
+                          product_variant_id: variantOptions[0]?.value || '',
+                          quantity: '1',
+                          unit_price: variantOptions[0] ? String(variantOptions[0].price) : '',
+                        },
+                      ])
+                    }
+                  />
+                </View>
+
+                {fkItems.map((row, idx) => (
+                  <View
+                    key={idx}
+                    style={{
+                      paddingTop: idx > 0 ? 10 : 0,
+                      marginTop: idx > 0 ? 8 : 0,
+                      borderTopWidth: idx > 0 ? 1 : 0,
+                      borderTopColor: '#F3F4F6',
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.muted }}>Item #{idx + 1}</Text>
+                      {fkItems.length > 1 ? (
+                        <Pressable onPress={() => setFkItems((prev) => prev.filter((_, i) => i !== idx))}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.rose }}>Remove</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                    <SelectPickerField
+                      label="Variant / SKU"
+                      value={row.product_variant_id}
+                      options={variantOptions}
+                      onSelect={(v) => {
+                        const m = variantOptions.find((o) => o.value === v);
+                        setFkItems((prev) =>
+                          prev.map((it, i) =>
+                            i === idx
+                              ? { ...it, product_variant_id: v, unit_price: m && !it.unit_price ? String(m.price) : it.unit_price }
+                              : it
+                          )
+                        );
+                      }}
+                    />
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <View style={{ flex: 1 }}>
+                        <Field
+                          label="Qty"
+                          value={row.quantity}
+                          onChangeText={(t) =>
+                            setFkItems((prev) => prev.map((it, i) => (i === idx ? { ...it, quantity: t } : it)))
+                          }
+                          keyboardType="numeric"
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Field
+                          label="Unit Price (₹)"
+                          value={row.unit_price}
+                          onChangeText={(t) =>
+                            setFkItems((prev) => prev.map((it, i) => (i === idx ? { ...it, unit_price: t } : it)))
+                          }
+                          keyboardType="numeric"
+                        />
+                      </View>
+                    </View>
+                  </View>
+                ))}
+              </Card>
+
+              {fkRawText ? (
+                <Card>
+                  <Pressable onPress={() => setFkShowRawText((v) => !v)}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.burgundy }}>
+                      {fkShowRawText ? 'Hide Extracted PDF Text ▲' : 'Inspect Raw Extracted PDF Text ▼'}
+                    </Text>
+                  </Pressable>
+                  {fkShowRawText ? (
+                    <Text style={{ fontSize: 10, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', color: COLORS.muted, marginTop: 8 }}>
+                      {fkRawText}
+                    </Text>
+                  ) : null}
+                </Card>
+              ) : null}
+
+              <Btn
+                title={fkExistingOrder ? 'Overwrite Order & Save Flipkart PDFs' : 'Create Order & Save Flipkart PDFs'}
+                icon="checkmark-circle-outline"
+                variant="primary"
+                loading={fkPdfSaving}
+                onPress={handleCommitFlipkartPdf}
+              />
+            </>
+          ) : null}
+        </ScrollView>
+      </ScreenModal>
     </View>
   );
 }
@@ -2088,6 +2172,13 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 14,
     paddingTop: 10,
+    paddingBottom: 6,
+  },
+  quickActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
     paddingBottom: 8,
   },
   searchWrap: {
@@ -2210,7 +2301,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 50,
+    paddingTop: 14,
     paddingBottom: 14,
     paddingHorizontal: 16,
     backgroundColor: '#111',

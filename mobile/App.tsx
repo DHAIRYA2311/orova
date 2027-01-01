@@ -135,25 +135,12 @@ function AdminPortalShell() {
               {brand.brandName}
             </Text>
             <Text style={styles.brandSubtitle} numberOfLines={1}>
-              Admin & Manager Ops
+              OROVA Foods • Operations
             </Text>
           </View>
         </View>
 
         <View style={styles.headerRight}>
-          {runningBatch ? (
-            <TouchableOpacity
-              onPress={() => setActiveTab('batches')}
-              style={styles.dehydratorPill}
-              activeOpacity={0.85}
-            >
-              <View style={styles.liveDot} />
-              <Text style={styles.dehydratorText}>
-                DEHYDRATOR-01 • {formatShortElapsed(runningSeconds)}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
-
           <TouchableOpacity
             onPress={() => setProfileModalOpen(true)}
             style={styles.avatarBtn}
@@ -170,6 +157,21 @@ function AdminPortalShell() {
           </TouchableOpacity>
         </View>
       </View>
+
+      {/* Slim Live Dehydrator Strip (shown cleanly only while machine is running) */}
+      {runningBatch ? (
+        <TouchableOpacity
+          onPress={() => setActiveTab('batches')}
+          style={styles.liveDehydratorStrip}
+          activeOpacity={0.85}
+        >
+          <View style={styles.liveDot} />
+          <Text style={styles.dehydratorText} numberOfLines={1}>
+            DEHYDRATOR-01 ACTIVE • {runningBatch.batch_code} • {formatShortElapsed(runningSeconds)}
+          </Text>
+          <Ionicons name="chevron-forward" size={14} color={COLORS.rose} />
+        </TouchableOpacity>
+      ) : null}
 
       {/* Active Screen Body */}
       <View style={styles.body}>
@@ -429,6 +431,17 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: 999,
   },
+  liveDehydratorStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: COLORS.roseBg,
+    borderBottomWidth: 1,
+    borderBottomColor: '#FECACA',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+  },
   liveDot: {
     width: 7,
     height: 7,
@@ -436,9 +449,11 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.rose,
   },
   dehydratorText: {
+    flex: 1,
     color: COLORS.rose,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '800',
+    letterSpacing: 0.2,
   },
   avatarBtn: {
     width: 36,

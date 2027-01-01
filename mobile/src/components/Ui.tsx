@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,6 +13,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { COLORS } from '../theme';
@@ -332,7 +335,7 @@ export function BarcodeScannerModal({
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <View style={{ flex: 1, backgroundColor: '#000' }}>
+      <SafeAreaView style={{ flex: 1, backgroundColor: '#000' }} edges={['top', 'bottom']}>
         <View style={styles.scannerHeader}>
           <Text style={{ color: '#fff', fontWeight: '700', fontSize: 16 }}>{title}</Text>
           <Pressable
@@ -376,7 +379,57 @@ export function BarcodeScannerModal({
             </View>
           </View>
         )}
-      </View>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+/**
+ * Shared SafeArea + KeyboardAvoiding full-screen sheet modal so every screen avoids notches & keyboard overlap.
+ */
+export function ScreenModal({
+  visible,
+  title,
+  subtitle,
+  onClose,
+  headerRight,
+  children,
+}: {
+  visible: boolean;
+  title: string;
+  subtitle?: string;
+  onClose: () => void;
+  headerRight?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView style={{ flex: 1, backgroundColor: COLORS.bg }} edges={['top', 'bottom']}>
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={{ flex: 1 }}
+        >
+          <View style={styles.screenModalHeader}>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={styles.screenModalTitle} numberOfLines={1}>
+                {title}
+              </Text>
+              {subtitle ? (
+                <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 1 }} numberOfLines={1}>
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              {headerRight}
+              <Pressable onPress={onClose} style={{ padding: 4 }}>
+                <Ionicons name="close" size={24} color={COLORS.charcoal} />
+              </Pressable>
+            </View>
+          </View>
+          {children}
+        </KeyboardAvoidingView>
+      </SafeAreaView>
     </Modal>
   );
 }
@@ -592,10 +645,25 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 52,
-    paddingBottom: 16,
+    paddingTop: 14,
+    paddingBottom: 14,
     paddingHorizontal: 18,
     backgroundColor: '#111',
+  },
+  screenModalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    backgroundColor: COLORS.white,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  screenModalTitle: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: COLORS.charcoal,
   },
   scannerCenter: {
     flex: 1,

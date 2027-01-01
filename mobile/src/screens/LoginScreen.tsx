@@ -94,7 +94,7 @@ export function LoginScreen() {
               resizeMode="contain"
             />
           </View>
-          <Text style={styles.brandTitle}>{brand.brandName} Admin App</Text>
+          <Text style={styles.brandTitle}>OROVA Foods</Text>
           <Text style={styles.brandSub}>{brand.legalName}</Text>
           <View style={{ marginTop: 8 }}>
             <Badge label="ADMIN & MANAGER ACCESS ONLY" tone="burgundy" />
@@ -109,7 +109,7 @@ export function LoginScreen() {
           <Text style={styles.cardDesc}>
             {mode === 'code'
               ? 'Type your personal Admin or Manager code — no email or password required.'
-              : 'Fallback sign-in using your OROVA Portal email and password.'}
+              : 'Sign in using your OROVA Foods Portal email and password.'}
           </Text>
 
           {errorMsg ? (

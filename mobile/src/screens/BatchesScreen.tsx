@@ -22,6 +22,7 @@ import {
   Card,
   EmptyState,
   Field,
+  ScreenModal,
   SelectPickerField,
 } from '../components/Ui';
 import { buildBatchReportHtml, printOrSharePdf } from '../lib/pdfTemplates';
@@ -565,15 +566,8 @@ export function BatchesScreen() {
       />
 
       {/* Start Multi-Material Batch Modal */}
-      <Modal visible={startOpen} animationType="slide" onRequestClose={() => setStartOpen(false)}>
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Start Multi-Material Run</Text>
-            <Pressable onPress={() => setStartOpen(false)}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+      <ScreenModal visible={startOpen} title="Start Multi-Material Run" onClose={() => setStartOpen(false)}>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
               <Text style={styles.sectionLbl}>Raw Material Tray Streams</Text>
               <Btn
@@ -706,23 +700,16 @@ export function BatchesScreen() {
 
             <Btn title="Start DEHYDRATOR-01 Run" icon="play" variant="secondary" loading={startMutation.isPending} onPress={handleStartSubmit} />
           </ScrollView>
-        </View>
-      </Modal>
+      </ScreenModal>
 
       {/* Complete & Separate Pouch Packaging Modal */}
-      <Modal visible={Boolean(completeBatch)} animationType="slide" onRequestClose={() => setCompleteBatch(null)}>
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.modalTitle}>Stop &amp; Pack — {completeBatch?.batch_code}</Text>
-              <Text style={{ fontSize: 11, color: COLORS.muted }}>Pack each stream strictly into its own product pouches</Text>
-            </View>
-            <Pressable onPress={() => setCompleteBatch(null)}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
-
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+      <ScreenModal
+        visible={Boolean(completeBatch)}
+        title={`Stop & Pack — ${completeBatch?.batch_code || ''}`}
+        subtitle="Pack each stream strictly into its own product pouches"
+        onClose={() => setCompleteBatch(null)}
+      >
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <View style={{ flex: 1 }}>
                 <Field label="MFD Date" value={compMfd} onChangeText={setCompMfd} />
@@ -839,20 +826,11 @@ export function BatchesScreen() {
               onPress={handleCompleteSubmit}
             />
           </ScrollView>
-        </View>
-      </Modal>
+      </ScreenModal>
 
       {/* Edit Batch Details Modal (Works Post-Completion) */}
-      <Modal visible={Boolean(editBatch)} animationType="slide" onRequestClose={() => setEditBatch(null)}>
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Edit Batch Details</Text>
-            <Pressable onPress={() => setEditBatch(null)}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
-
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+      <ScreenModal visible={Boolean(editBatch)} title="Edit Batch Details" onClose={() => setEditBatch(null)}>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
             <Field label="Run / Batch Number" required value={editCode} onChangeText={(t) => setEditCode(t.toUpperCase())} />
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <View style={{ flex: 1 }}>
@@ -913,19 +891,11 @@ export function BatchesScreen() {
             <Field label="Processing Notes" value={editNotes} onChangeText={setEditNotes} multiline />
             <Btn title="Save Batch Changes" icon="checkmark" loading={editMutation.isPending} onPress={handleEditSubmit} />
           </ScrollView>
-        </View>
-      </Modal>
+      </ScreenModal>
 
       {/* View Batch Traceability Modal */}
-      <Modal visible={Boolean(viewBatch)} animationType="slide" onRequestClose={() => setViewBatch(null)}>
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>{viewBatch?.batch_code}</Text>
-            <Pressable onPress={() => setViewBatch(null)}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
+      <ScreenModal visible={Boolean(viewBatch)} title={viewBatch?.batch_code || 'Batch Details'} onClose={() => setViewBatch(null)}>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
             {viewBatch ? (
               <>
                 <Card>
@@ -987,8 +957,7 @@ export function BatchesScreen() {
               </>
             ) : null}
           </ScrollView>
-        </View>
-      </Modal>
+      </ScreenModal>
 
       <BarcodeScannerModal
         visible={scannerOpen}

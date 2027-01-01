@@ -74,6 +74,7 @@ export function ProductsScreen() {
   const [docUploading, setDocUploading] = useState(false);
   const [docTitle, setDocTitle] = useState('');
   const [docCategory, setDocCategory] = useState('coa');
+  const [lightboxUri, setLightboxUri] = useState<string | null>(null);
 
   const openProductView = async (prod: any) => {
     setViewProduct(prod);
@@ -926,13 +927,16 @@ export function ProductsScreen() {
                       const isPrimary = rawUrl === viewProduct?.primary_image;
                       return (
                         <View key={rawUrl + i} style={{ width: 110, alignItems: 'center' }}>
-                          <View style={[styles.photoPreview, { width: 110, height: 110, marginBottom: 6 }]}>
+                          <Pressable
+                            onPress={() => uri && setLightboxUri(uri)}
+                            style={[styles.photoPreview, { width: 110, height: 110, marginBottom: 6 }]}
+                          >
                             {uri ? (
                               <Image source={{ uri }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
                             ) : (
                               <Ionicons name="image-outline" size={24} color={COLORS.subtle} />
                             )}
-                          </View>
+                          </Pressable>
                           <View style={{ flexDirection: 'row', gap: 6 }}>
                             {!isPrimary ? (
                               <Pressable
@@ -1039,6 +1043,30 @@ export function ProductsScreen() {
           </ScrollView>
         </SafeAreaView>
       </Modal>
+
+      {/* Full-Screen Product Photo Preview */}
+      <Modal visible={Boolean(lightboxUri)} transparent animationType="fade" onRequestClose={() => setLightboxUri(null)}>
+        <Pressable
+          onPress={() => setLightboxUri(null)}
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(0,0,0,0.92)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 16,
+          }}
+        >
+          <Pressable
+            onPress={() => setLightboxUri(null)}
+            style={{ position: 'absolute', top: 44, right: 18, padding: 8, zIndex: 10 }}
+          >
+            <Ionicons name="close-circle" size={32} color="#fff" />
+          </Pressable>
+          {lightboxUri ? (
+            <Image source={{ uri: lightboxUri }} style={{ width: '100%', height: '78%' }} resizeMode="contain" />
+          ) : null}
+        </Pressable>
+      </Modal>
     </View>
   );
 }
@@ -1083,8 +1111,8 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
   },
   pillActive: {
-    backgroundColor: COLORS.charcoal,
-    borderColor: COLORS.charcoal,
+    backgroundColor: COLORS.burgundy,
+    borderColor: COLORS.burgundy,
   },
   pillText: {
     fontSize: 11,

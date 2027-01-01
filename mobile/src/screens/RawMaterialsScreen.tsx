@@ -22,6 +22,7 @@ import {
   EmptyState,
   Field,
   MetricBox,
+  ScreenModal,
   SelectPickerField,
 } from '../components/Ui';
 import { COLORS, extractApiError, formatCurrency, formatDateOnly } from '../theme';
@@ -339,15 +340,8 @@ export function RawMaterialsScreen() {
       )}
 
       {/* Record Purchase Modal */}
-      <Modal visible={purchaseOpen} animationType="slide" onRequestClose={() => setPurchaseOpen(false)}>
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Record Mandi / Farm Purchase</Text>
-            <Pressable onPress={() => setPurchaseOpen(false)}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+      <ScreenModal visible={purchaseOpen} title="Record Mandi / Farm Purchase" onClose={() => setPurchaseOpen(false)}>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
             <SelectPickerField
               label="Raw Material"
               required
@@ -401,19 +395,11 @@ export function RawMaterialsScreen() {
               }}
             />
           </ScrollView>
-        </View>
-      </Modal>
+      </ScreenModal>
 
       {/* Add Raw Material Modal */}
-      <Modal visible={newMatOpen} animationType="slide" onRequestClose={() => setNewMatOpen(false)}>
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Add Raw Material Commodity</Text>
-            <Pressable onPress={() => setNewMatOpen(false)}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
+      <ScreenModal visible={newMatOpen} title="Add Raw Material Commodity" onClose={() => setNewMatOpen(false)}>
+        <ScrollView contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
             <Field label="Material Name" required value={mName} onChangeText={setMName} placeholder="e.g. Fresh Beetroot" />
             <SelectPickerField
               label="Category"
@@ -449,19 +435,11 @@ export function RawMaterialsScreen() {
               }}
             />
           </ScrollView>
-        </View>
-      </Modal>
+      </ScreenModal>
 
       {/* Add Supplier Modal */}
-      <Modal visible={newSupOpen} animationType="slide" onRequestClose={() => setNewSupOpen(false)}>
-        <View style={styles.modalScreen}>
-          <View style={styles.modalHeader}>
-            <Text style={styles.modalTitle}>Add Farm / Mandi Supplier</Text>
-            <Pressable onPress={() => setNewSupOpen(false)}>
-              <Ionicons name="close" size={24} color={COLORS.charcoal} />
-            </Pressable>
-          </View>
-          <ScrollView contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
+      <ScreenModal visible={newSupOpen} title="Add Farm / Mandi Supplier" onClose={() => setNewSupOpen(false)}>
+        <ScrollView contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
             <Field label="Supplier / Mandi Name" required value={sName} onChangeText={setSName} />
             <Field label="Contact Person" value={sPerson} onChangeText={setSPerson} />
             <Field label="Phone" value={sPhone} onChangeText={setSPhone} keyboardType="phone-pad" />
@@ -484,8 +462,7 @@ export function RawMaterialsScreen() {
               }}
             />
           </ScrollView>
-        </View>
-      </Modal>
+      </ScreenModal>
     </View>
   );
 }

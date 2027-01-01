@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "OROVA Admin",
+    "name": "OROVA Foods",
     "slug": "orova-admin",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -10,8 +10,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.orova.admin",
       "infoPlist": {
-        "NSCameraUsageDescription": "OROVA Admin uses the camera to capture product photos and scan pouch barcodes or batch/order QR codes.",
-        "NSPhotoLibraryUsageDescription": "OROVA Admin accesses your photo library to upload product photos."
+        "NSCameraUsageDescription": "OROVA Foods uses the camera to capture product photos and scan pouch barcodes or batch/order QR codes.",
+        "NSPhotoLibraryUsageDescription": "OROVA Foods accesses your photo library to upload product photos."
       }
     },
     "android": {
@@ -49,14 +49,14 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow OROVA Admin to scan pouch SKU barcodes and batch/order QR codes."
+          "cameraPermission": "Allow OROVA Foods to scan pouch SKU barcodes and batch/order QR codes."
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow OROVA Admin to upload product images from your gallery.",
-          "cameraPermission": "Allow OROVA Admin to capture product photos."
+          "photosPermission": "Allow OROVA Foods to upload product images from your gallery.",
+          "cameraPermission": "Allow OROVA Foods to capture product photos."
         }
       ],
       "expo-font"
