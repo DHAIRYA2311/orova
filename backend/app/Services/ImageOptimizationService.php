@@ -2,7 +2,9 @@
 
 namespace App\Services;
 
+use App\Models\MediaAsset;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Throwable;
@@ -26,9 +28,12 @@ class ImageOptimizationService
         if (in_array($ext, ['svg', 'gif'], true) || !extension_loaded('gd')) {
             $filename = ($filenamePrefix !== '' ? "{$filenamePrefix}_" : '') . time() . '_' . Str::random(8) . ".{$ext}";
             $path = $file->storeAs($directory, $filename, 'public');
+            $rawBytes = @file_get_contents($file->getRealPath()) ?: '';
+            $mime = $file->getMimeType() ?: ($ext === 'svg' ? 'image/svg+xml' : 'image/gif');
+            $assetUrl = $rawBytes !== '' ? self::persistInDatabase($filename, $mime, $rawBytes) : null;
             return [
                 'path' => $path,
-                'url' => '/storage/' . $path,
+                'url' => $assetUrl ?: ('/storage/' . $path),
                 'size' => $file->getSize(),
             ];
         }
@@ -100,20 +105,51 @@ class ImageOptimizationService
             }
 
             Storage::disk('public')->put($relativePath, $binary);
+            $mime = match ($outExt) {
+                'webp' => 'image/webp',
+                'jpg', 'jpeg' => 'image/jpeg',
+                default => 'image/png',
+            };
+            $assetUrl = self::persistInDatabase($filename, $mime, $binary);
 
             return [
                 'path' => $relativePath,
-                'url' => '/storage/' . $relativePath,
+                'url' => $assetUrl ?: ('/storage/' . $relativePath),
                 'size' => strlen($binary),
             ];
         } catch (Throwable $e) {
             $filename = ($filenamePrefix !== '' ? "{$filenamePrefix}_" : '') . time() . '_' . Str::random(8) . ".{$ext}";
             $path = $file->storeAs($directory, $filename, 'public');
+            $rawBytes = @file_get_contents($file->getRealPath()) ?: '';
+            $assetUrl = $rawBytes !== '' ? self::persistInDatabase($filename, $file->getMimeType() ?: 'image/jpeg', $rawBytes) : null;
             return [
                 'path' => $path,
-                'url' => '/storage/' . $path,
+                'url' => $assetUrl ?: ('/storage/' . $path),
                 'size' => $file->getSize(),
             ];
+        }
+    }
+
+    /**
+     * Save image bytes in media_assets table so uploaded media persists across ephemeral deploys.
+     */
+    private static function persistInDatabase(string $assetKey, string $mimeType, string $binary): ?string
+    {
+        try {
+            if (!Schema::hasTable('media_assets')) {
+                return null;
+            }
+            MediaAsset::updateOrCreate(
+                ['asset_key' => $assetKey],
+                [
+                    'mime_type' => $mimeType,
+                    'file_size' => strlen($binary),
+                    'content_b64' => base64_encode($binary),
+                ]
+            );
+            return '/api/media/' . $assetKey;
+        } catch (Throwable $e) {
+            return null;
         }
     }
 

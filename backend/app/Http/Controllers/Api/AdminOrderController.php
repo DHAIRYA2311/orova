@@ -4,9 +4,12 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Order;
+use App\Models\OrderDocument;
 use App\Models\OrderItem;
 use App\Models\ProductVariant;
+use App\Services\FlipkartPdfService;
 use App\Services\InventoryLedgerService;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
@@ -1370,6 +1373,484 @@ class AdminOrderController extends Controller
         return response()->json([
             'success' => true,
             'summary' => $summary,
+        ]);
+    }
+
+    /**
+     * Parse an uploaded Flipkart 1-page (or 2-page) Label + Invoice PDF and return auto-extracted fields.
+     */
+    public function parseFlipkartPdf(Request $request)
+    {
+        $request->validate([
+            'pdf' => 'required|file|mimes:pdf|max:15360',
+        ]);
+
+        $file = $request->file('pdf');
+        $rawBytes = file_get_contents($file->getRealPath());
+        if ($rawBytes === false || $rawBytes === '') {
+            return response()->json(['message' => 'Could not read uploaded PDF file.'], 422);
+        }
+
+        $service = app(FlipkartPdfService::class);
+        $parsed = $service->parsePdf($rawBytes);
+
+        $variants = ProductVariant::with('product:id,name,product_code')
+            ->where('is_active', true)
+            ->orderBy('product_id')
+            ->orderBy('weight_grams')
+            ->get()
+            ->map(fn ($v) => [
+                'id' => $v->id,
+                'sku' => $v->sku,
+                'name' => $v->name,
+                'weight_grams' => $v->weight_grams,
+                'selling_price' => floatval($v->selling_price),
+                'label' => ($v->product?->name ?? 'Product') . ' — ' . ($v->name ?: "{$v->weight_grams}g") . " ({$v->sku})",
+            ])
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'parsed' => $parsed,
+            'variants' => $variants,
+        ]);
+    }
+
+    /**
+     * Create a new Flipkart order OR overwrite/update a matching past order, and save combined + split Label/Invoice PDFs.
+     */
+    public function commitFlipkartPdf(Request $request)
+    {
+        $rawItems = $request->input('items');
+        if (is_string($rawItems)) {
+            $decoded = json_decode($rawItems, true);
+            $request->merge(['items' => is_array($decoded) ? $decoded : []]);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'pdf' => 'required|file|mimes:pdf|max:15360',
+            'overwrite_order_id' => 'nullable|integer|exists:orders,id',
+            'external_order_id' => 'nullable|string|max:100',
+            'external_order_item_id' => 'nullable|string|max:100',
+            'flipkart_invoice_number' => 'nullable|string|max:100',
+            'flipkart_invoice_date' => 'nullable|date',
+            'order_date' => 'nullable|date',
+            'tracking_number' => 'nullable|string|max:100',
+            'courier_partner' => 'nullable|string|max:100',
+            'payment_method' => 'nullable|string|in:cod,marketplace_prepaid,upi_qr',
+            'status' => 'nullable|string|in:confirmed,packed,shipped,delivered',
+            'total_amount' => 'nullable|numeric|min:0',
+            'tax_amount' => 'nullable|numeric|min:0',
+            'shipping_charge' => 'nullable|numeric|min:0',
+            'marketplace_fee' => 'nullable|numeric|min:0',
+            'customer_name' => 'nullable|string|max:150',
+            'customer_phone' => 'nullable|string|max:30',
+            'shipping_address' => 'nullable|string|max:500',
+            'shipping_city' => 'nullable|string|max:100',
+            'shipping_state' => 'nullable|string|max:100',
+            'shipping_pincode' => 'nullable|string|max:10',
+            'admin_notes' => 'nullable|string|max:500',
+            'replace_items' => 'nullable|boolean',
+            'items' => 'nullable|array',
+            'items.*.product_variant_id' => 'required_with:items|exists:product_variants,id',
+            'items.*.quantity' => 'required_with:items|integer|min:1',
+            'items.*.unit_price' => 'nullable|numeric|min:0',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please verify the Flipkart order fields before saving.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $file = $request->file('pdf');
+        $rawBytes = file_get_contents($file->getRealPath());
+        if ($rawBytes === false || $rawBytes === '') {
+            return response()->json(['message' => 'Could not read uploaded PDF.'], 422);
+        }
+        $origName = $file->getClientOriginalName();
+
+        $user = auth()->user();
+        $extOrderId = trim((string) $request->input('external_order_id', ''));
+        $trackingNo = trim((string) $request->input('tracking_number', ''));
+
+        $existing = null;
+        if ($request->filled('overwrite_order_id')) {
+            $existing = Order::with('items.variant')->find($request->input('overwrite_order_id'));
+        }
+        if (!$existing && $extOrderId !== '') {
+            $existing = Order::with('items.variant')
+                ->whereRaw('LOWER(external_order_id) = ?', [strtolower($extOrderId)])
+                ->orderByDesc('id')
+                ->first();
+        }
+        if (!$existing && $trackingNo !== '') {
+            $existing = Order::with('items.variant')
+                ->whereRaw('LOWER(tracking_number) = ?', [strtolower($trackingNo)])
+                ->orderByDesc('id')
+                ->first();
+        }
+
+        $itemsInput = is_array($request->input('items')) ? $request->input('items') : [];
+        if (!$existing && empty($itemsInput)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please select at least one Product Variant / SKU for this new Flipkart order.',
+            ], 422);
+        }
+
+        $pdfService = app(FlipkartPdfService::class);
+
+        return DB::transaction(function () use (
+            $request,
+            $existing,
+            $itemsInput,
+            $rawBytes,
+            $origName,
+            $user,
+            $extOrderId,
+            $trackingNo,
+            $pdfService
+        ) {
+            $targetStatus = $request->input('status') ?: ($trackingNo !== '' ? 'packed' : 'confirmed');
+            $paymentMethod = $request->input('payment_method') ?: 'marketplace_prepaid';
+            $paymentStatus = $paymentMethod === 'cod'
+                ? ($targetStatus === 'delivered' ? 'verified' : 'pending')
+                : 'verified';
+
+            $invoiceDate = $request->filled('flipkart_invoice_date')
+                ? Carbon::parse($request->input('flipkart_invoice_date'))
+                : ($request->filled('order_date') ? Carbon::parse($request->input('order_date')) : null);
+            $orderDate = $request->filled('order_date') ? Carbon::parse($request->input('order_date')) : $invoiceDate;
+
+            $shippingCharge = round(floatval($request->input('shipping_charge', 0)), 2);
+            $marketplaceFee = round(floatval($request->input('marketplace_fee', 0)), 2);
+
+            $preparedItems = [];
+            $computedItemsSubtotal = 0.00;
+            $computedTax = 0.00;
+
+            foreach ($itemsInput as $row) {
+                $variant = ProductVariant::with('product')->lockForUpdate()->findOrFail($row['product_variant_id']);
+                $qty = max(1, intval($row['quantity']));
+                $unitPrice = isset($row['unit_price']) && floatval($row['unit_price']) >= 0
+                    ? floatval($row['unit_price'])
+                    : floatval($variant->selling_price);
+                $lineSubtotal = round($unitPrice * $qty, 2);
+                $taxRate = floatval($variant->tax_rate ?? 5.00);
+                $taxComponent = round($lineSubtotal - ($lineSubtotal / (1 + ($taxRate / 100))), 2);
+
+                $computedItemsSubtotal += $lineSubtotal;
+                $computedTax += $taxComponent;
+
+                $preparedItems[] = [
+                    'variant' => $variant,
+                    'quantity' => $qty,
+                    'unit_price' => $unitPrice,
+                    'line_subtotal' => $lineSubtotal,
+                    'tax_rate' => $taxRate,
+                    'tax_amount' => $taxComponent,
+                ];
+            }
+
+            $totalAmount = $request->filled('total_amount')
+                ? round(floatval($request->input('total_amount')), 2)
+                : round($computedItemsSubtotal + $shippingCharge, 2);
+            $taxAmount = $request->filled('tax_amount')
+                ? round(floatval($request->input('tax_amount')), 2)
+                : round($computedTax, 2);
+            $itemsSubtotal = $computedItemsSubtotal > 0
+                ? round($computedItemsSubtotal, 2)
+                : max(0, round($totalAmount - $shippingCharge, 2));
+            $netSettlement = max(0, round($totalAmount - $marketplaceFee, 2));
+
+            if ($existing) {
+                $mode = 'overwritten';
+                $order = $existing;
+                $replaceItems = filter_var($request->input('replace_items', false), FILTER_VALIDATE_BOOLEAN)
+                    || $order->items->count() === 0;
+
+                if ($replaceItems && !empty($preparedItems)) {
+                    // Restore prior active order stock before replacing items
+                    if (!in_array($order->status, ['cancelled', 'returned', 'pending_verification'], true)) {
+                        foreach ($order->items as $oldItem) {
+                            if ($oldItem->variant) {
+                                InventoryLedgerService::adjustStock($oldItem->variant, intval($oldItem->quantity), 'flipkart_overwrite_reconcile', [
+                                    'reference_type' => 'order',
+                                    'reference_id' => $order->id,
+                                    'reference_label' => $order->order_number,
+                                    'notes' => "Reconciled previous item before Flipkart PDF overwrite ({$order->order_number}).",
+                                    'created_by' => $user ? $user->id : null,
+                                ]);
+                            }
+                        }
+                    }
+                    $order->items()->delete();
+
+                    foreach ($preparedItems as $prep) {
+                        $variant = $prep['variant'];
+                        $order->items()->create([
+                            'product_id' => $variant->product_id,
+                            'product_variant_id' => $variant->id,
+                            'product_name' => $variant->product->name,
+                            'variant_name' => $variant->name ?: "{$variant->weight_grams}g Pouch",
+                            'weight_grams' => $variant->weight_grams ?: 0,
+                            'sku' => $variant->sku,
+                            'hsn_code' => $variant->hsn_code ?: '07129090',
+                            'unit_price' => $prep['unit_price'],
+                            'quantity' => $prep['quantity'],
+                            'tax_rate' => $prep['tax_rate'],
+                            'tax_amount' => $prep['tax_amount'],
+                            'total_price' => $prep['line_subtotal'],
+                        ]);
+
+                        if (!in_array($targetStatus, ['cancelled', 'returned', 'pending_verification'], true)) {
+                            InventoryLedgerService::adjustStock($variant, -$prep['quantity'], 'order_confirmed', [
+                                'reference_type' => 'order',
+                                'reference_id' => $order->id,
+                                'reference_label' => $order->order_number,
+                                'notes' => "Stock updated from Flipkart PDF overwrite ({$order->order_number}).",
+                                'created_by' => $user ? $user->id : null,
+                            ]);
+                        }
+                    }
+                }
+
+                $updateFields = [
+                    'source' => 'flipkart',
+                    'external_order_id' => $extOrderId ?: $order->external_order_id,
+                    'external_order_item_id' => $request->input('external_order_item_id') ?: $order->external_order_item_id,
+                    'flipkart_invoice_number' => $request->input('flipkart_invoice_number') ?: $order->flipkart_invoice_number,
+                    'flipkart_invoice_date' => $invoiceDate ?: $order->flipkart_invoice_date,
+                    'customer_name' => trim((string) ($request->input('customer_name') ?: $order->customer_name)),
+                    'customer_phone' => trim((string) ($request->input('customer_phone') ?: $order->customer_phone)),
+                    'shipping_address' => trim((string) ($request->input('shipping_address') ?: $order->shipping_address)),
+                    'shipping_city' => trim((string) ($request->input('shipping_city') ?: $order->shipping_city)),
+                    'shipping_state' => trim((string) ($request->input('shipping_state') ?: $order->shipping_state)),
+                    'shipping_pincode' => trim((string) ($request->input('shipping_pincode') ?: $order->shipping_pincode)),
+                    'courier_partner' => trim((string) ($request->input('courier_partner') ?: $order->courier_partner ?: 'Ekart Logistics')),
+                    'tracking_number' => $trackingNo ?: $order->tracking_number,
+                    'payment_method' => $paymentMethod,
+                    'payment_status' => $paymentStatus,
+                    'items_subtotal' => $itemsSubtotal ?: $order->items_subtotal,
+                    'shipping_charge' => $shippingCharge,
+                    'tax_amount' => $taxAmount ?: $order->tax_amount,
+                    'total_amount' => $totalAmount ?: $order->total_amount,
+                    'marketplace_fee' => $marketplaceFee,
+                    'net_settlement_amount' => $netSettlement,
+                    'admin_notes' => $request->filled('admin_notes') ? $request->input('admin_notes') : $order->admin_notes,
+                    'status' => $targetStatus,
+                    'confirmed_at' => $order->confirmed_at ?: ($orderDate ?: now()),
+                    'packed_at' => in_array($targetStatus, ['packed', 'shipped', 'delivered'], true) ? ($order->packed_at ?: now()) : $order->packed_at,
+                    'shipped_at' => in_array($targetStatus, ['shipped', 'delivered'], true) ? ($order->shipped_at ?: now()) : $order->shipped_at,
+                    'delivered_at' => $targetStatus === 'delivered' ? ($order->delivered_at ?: now()) : $order->delivered_at,
+                ];
+                if ($orderDate) {
+                    $updateFields['created_at'] = $orderDate;
+                }
+                $order->update($updateFields);
+
+                $pdfInfo = $pdfService->storeOrderPdfs($order, $rawBytes, $origName, $user ? $user->id : null);
+                $order->logStatusTransition(
+                    $order->status,
+                    'flipkart_pdf_overwritten',
+                    'Existing order overwritten & Flipkart Label/Invoice PDFs attached by ' . ($user ? $user->name : 'Staff') . '.',
+                    $user ? $user->id : null
+                );
+            } else {
+                $mode = 'created';
+                $orderNumber = Order::generateOrderNumber();
+
+                $order = Order::create([
+                    'order_number' => $orderNumber,
+                    'external_order_id' => $extOrderId ?: null,
+                    'external_order_item_id' => $request->input('external_order_item_id') ?: null,
+                    'flipkart_invoice_number' => $request->input('flipkart_invoice_number') ?: null,
+                    'flipkart_invoice_date' => $invoiceDate,
+                    'customer_name' => trim((string) ($request->input('customer_name') ?: 'Flipkart Buyer')),
+                    'customer_email' => 'flipkart@marketplace.local',
+                    'customer_phone' => trim((string) ($request->input('customer_phone') ?: 'Flipkart Masked')),
+                    'shipping_address' => trim((string) ($request->input('shipping_address') ?: 'Flipkart Fulfillment Address')),
+                    'shipping_city' => trim((string) ($request->input('shipping_city') ?: 'India')),
+                    'shipping_state' => trim((string) ($request->input('shipping_state') ?: 'India')),
+                    'shipping_pincode' => trim((string) ($request->input('shipping_pincode') ?: '000000')),
+                    'shipping_country' => 'India',
+                    'items_subtotal' => $itemsSubtotal,
+                    'shipping_charge' => $shippingCharge,
+                    'discount_amount' => 0.00,
+                    'tax_amount' => $taxAmount,
+                    'total_amount' => $totalAmount,
+                    'marketplace_fee' => $marketplaceFee,
+                    'net_settlement_amount' => $netSettlement,
+                    'courier_partner' => trim((string) ($request->input('courier_partner') ?: 'Ekart Logistics')),
+                    'tracking_number' => $trackingNo ?: null,
+                    'payment_method' => $paymentMethod,
+                    'payment_status' => $paymentStatus,
+                    'payment_reference_id' => $extOrderId ?: null,
+                    'status' => $targetStatus,
+                    'confirmed_at' => $orderDate ?: now(),
+                    'packed_at' => in_array($targetStatus, ['packed', 'shipped', 'delivered'], true) ? now() : null,
+                    'shipped_at' => in_array($targetStatus, ['shipped', 'delivered'], true) ? now() : null,
+                    'delivered_at' => $targetStatus === 'delivered' ? now() : null,
+                    'call_verified' => true,
+                    'call_verified_at' => now(),
+                    'call_verified_by' => $user ? $user->id : null,
+                    'admin_notes' => $request->input('admin_notes') ?: 'Imported via Flipkart Label/Invoice PDF',
+                    'source' => 'flipkart',
+                ]);
+
+                if ($orderDate) {
+                    $order->created_at = $orderDate;
+                    $order->save();
+                }
+
+                foreach ($preparedItems as $prep) {
+                    $variant = $prep['variant'];
+                    $order->items()->create([
+                        'product_id' => $variant->product_id,
+                        'product_variant_id' => $variant->id,
+                        'product_name' => $variant->product->name,
+                        'variant_name' => $variant->name ?: "{$variant->weight_grams}g Pouch",
+                        'weight_grams' => $variant->weight_grams ?: 0,
+                        'sku' => $variant->sku,
+                        'hsn_code' => $variant->hsn_code ?: '07129090',
+                        'unit_price' => $prep['unit_price'],
+                        'quantity' => $prep['quantity'],
+                        'tax_rate' => $prep['tax_rate'],
+                        'tax_amount' => $prep['tax_amount'],
+                        'total_price' => $prep['line_subtotal'],
+                    ]);
+
+                    InventoryLedgerService::adjustStock($variant, -$prep['quantity'], 'order_confirmed', [
+                        'reference_type' => 'order',
+                        'reference_id' => $order->id,
+                        'reference_label' => $order->order_number,
+                        'notes' => "Stock deducted upon Flipkart PDF import ({$order->order_number}).",
+                        'created_by' => $user ? $user->id : null,
+                    ]);
+                }
+
+                $pdfInfo = $pdfService->storeOrderPdfs($order, $rawBytes, $origName, $user ? $user->id : null);
+                $order->logStatusTransition(
+                    $order->status,
+                    'flipkart_pdf_created',
+                    'Order auto-generated from Flipkart Label/Invoice PDF by ' . ($user ? $user->name : 'Staff') . '.',
+                    $user ? $user->id : null
+                );
+            }
+
+            return response()->json([
+                'success' => true,
+                'mode' => $mode,
+                'message' => $mode === 'overwritten'
+                    ? "Existing Order {$order->order_number} overwritten and Flipkart Label & Invoice PDFs saved."
+                    : "Order {$order->order_number} generated from Flipkart PDF with Label & Invoice saved.",
+                'pdf_info' => $pdfInfo,
+                'order' => $order->fresh(['items.product', 'items.variant', 'callVerifier:id,name', 'paymentVerifier:id,name', 'returnProcessor:id,name', 'statusLogs.user:id,name']),
+            ], $mode === 'created' ? 201 : 200);
+        });
+    }
+
+    /**
+     * Attach or replace Flipkart Label/Invoice PDF directly on an existing order.
+     */
+    public function uploadFlipkartPdfToOrder(Request $request, $id)
+    {
+        $order = Order::findOrFail($id);
+        $request->validate([
+            'pdf' => 'required|file|mimes:pdf|max:15360',
+            'sync_metadata' => 'nullable|boolean',
+        ]);
+
+        $file = $request->file('pdf');
+        $rawBytes = file_get_contents($file->getRealPath());
+        if ($rawBytes === false || $rawBytes === '') {
+            return response()->json(['message' => 'Could not read uploaded PDF.'], 422);
+        }
+
+        $user = auth()->user();
+        $pdfService = app(FlipkartPdfService::class);
+        $parsed = $pdfService->parsePdf($rawBytes);
+
+        if ($request->boolean('sync_metadata', true)) {
+            $updates = [];
+            if (empty($order->external_order_id) && !empty($parsed['external_order_id'])) {
+                $updates['external_order_id'] = $parsed['external_order_id'];
+            }
+            if (empty($order->tracking_number) && !empty($parsed['tracking_number'])) {
+                $updates['tracking_number'] = $parsed['tracking_number'];
+            }
+            if (empty($order->flipkart_invoice_number) && !empty($parsed['flipkart_invoice_number'])) {
+                $updates['flipkart_invoice_number'] = $parsed['flipkart_invoice_number'];
+            }
+            if (empty($order->flipkart_invoice_date) && !empty($parsed['flipkart_invoice_date'])) {
+                $updates['flipkart_invoice_date'] = Carbon::parse($parsed['flipkart_invoice_date']);
+            }
+            if (!empty($updates)) {
+                $order->update($updates);
+            }
+        }
+
+        $pdfInfo = $pdfService->storeOrderPdfs($order, $rawBytes, $file->getClientOriginalName(), $user ? $user->id : null);
+        $order->logStatusTransition(
+            $order->status,
+            'flipkart_pdf_attached',
+            'Flipkart Label/Invoice PDF attached to order by ' . ($user ? $user->name : 'Staff') . '.',
+            $user ? $user->id : null
+        );
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Flipkart PDF saved on order (Label + Invoice ready to print/download).',
+            'pdf_info' => $pdfInfo,
+            'order' => $order->fresh(['items.product', 'items.variant', 'callVerifier:id,name', 'paymentVerifier:id,name', 'returnProcessor:id,name', 'statusLogs.user:id,name']),
+        ]);
+    }
+
+    /**
+     * Stream saved Flipkart Label, Tax Invoice, or Combined 1-page PDF from MySQL.
+     */
+    public function downloadFlipkartPdf(Request $request, $id)
+    {
+        $order = Order::findOrFail($id);
+        $type = strtolower((string) $request->query('type', 'combined'));
+
+        $desiredDocType = match ($type) {
+            'label', 'slip', 'shipping_label' => 'flipkart_label',
+            'invoice', 'tax_invoice' => 'flipkart_invoice',
+            default => 'flipkart_combined',
+        };
+
+        $doc = OrderDocument::where('order_id', $order->id)
+            ->where('doc_type', $desiredDocType)
+            ->first();
+
+        // Fallback to combined 1-page PDF if half-page split isn't present
+        if (!$doc && $desiredDocType !== 'flipkart_combined') {
+            $doc = OrderDocument::where('order_id', $order->id)
+                ->where('doc_type', 'flipkart_combined')
+                ->first();
+        }
+
+        if (!$doc) {
+            return response()->json(['message' => 'No Flipkart PDF stored for this order yet.'], 404);
+        }
+
+        $bytes = base64_decode($doc->file_data_b64, true);
+        if ($bytes === false) {
+            return response()->json(['message' => 'Stored PDF unreadable.'], 500);
+        }
+
+        $disposition = $request->boolean('download') ? 'attachment' : 'inline';
+        $safeName = str_replace(['"', "\r", "\n"], '', $doc->file_name);
+
+        return response($bytes, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Length' => strlen($bytes),
+            'Content-Disposition' => "{$disposition}; filename=\"{$safeName}\"",
+            'X-Content-Type-Options' => 'nosniff',
         ]);
     }
 }

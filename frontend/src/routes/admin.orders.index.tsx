@@ -8,6 +8,7 @@ import { TaxInvoiceDocument } from '@/components/print/TaxInvoiceDocument';
 import { printDocumentElement } from '@/lib/printDocument';
 import { CustomSelect } from '@/components/CustomSelect';
 import { FlipkartCsvImportModal } from '@/components/admin/FlipkartCsvImportModal';
+import { FlipkartPdfImportModal } from '@/components/admin/FlipkartPdfImportModal';
 import { BarcodeScanModal } from '@/components/admin/BarcodeScanModal';
 import { 
   ShoppingCart, 
@@ -70,7 +71,30 @@ function AdminOrdersPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isFlipkartCsvOpen, setIsFlipkartCsvOpen] = useState(false);
+  const [isFlipkartPdfOpen, setIsFlipkartPdfOpen] = useState(false);
   const [isDispatchDeskOpen, setIsDispatchDeskOpen] = useState(false);
+
+  const openSavedFlipkartPdf = async (orderId: number, type: 'label' | 'invoice' | 'combined', download = false) => {
+    try {
+      const res = await axios.get(`/api/admin/orders/${orderId}/flipkart-pdf?type=${type}${download ? '&download=1' : ''}`, {
+        responseType: 'blob',
+      });
+      const blobUrl = URL.createObjectURL(res.data);
+      if (download) {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = `flipkart-${type}-${orderId}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+      } else {
+        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Could not load Flipkart PDF.');
+    }
+  };
   const [isWebcamScannerOpen, setIsWebcamScannerOpen] = useState(false);
   const [dispatchCodeInput, setDispatchCodeInput] = useState('');
   const [dispatchCourier, setDispatchCourier] = useState('Delhivery');
@@ -347,6 +371,14 @@ function AdminOrdersPage() {
           >
             <QrCode className="w-3.5 h-3.5 text-[#EA580C]" />
             <span>Scan / Enter Dispatch</span>
+          </button>
+
+          <button
+            onClick={() => setIsFlipkartPdfOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition-colors shadow-sm"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Import Flipkart PDF</span>
           </button>
 
           <button
@@ -776,22 +808,38 @@ function AdminOrdersPage() {
 
                           <button
                             onClick={() => {
-                              setPrintOrder(o);
-                              setIsPackingSlipOpen(true);
+                              if (o.has_flipkart_combined || o.has_flipkart_label) {
+                                openSavedFlipkartPdf(o.id, 'label', false);
+                              } else {
+                                setPrintOrder(o);
+                                setIsPackingSlipOpen(true);
+                              }
                             }}
-                            className="p-1.5 text-gray-400 hover:text-gray-900 rounded-lg hover:bg-gray-100 transition-colors"
-                            title="Shipping Slip"
+                            className={`p-1.5 rounded-lg transition-colors ${
+                              o.has_flipkart_combined || o.has_flipkart_label
+                                ? 'text-blue-700 bg-blue-50 hover:bg-blue-100'
+                                : 'text-gray-400 hover:text-gray-900 hover:bg-gray-100'
+                            }`}
+                            title={o.has_flipkart_combined ? 'Flipkart Saved Shipping Label PDF' : 'Shipping Slip'}
                           >
                             <Printer className="w-4 h-4" />
                           </button>
 
                           <button
                             onClick={() => {
-                              setPrintOrder(o);
-                              setIsInvoiceOpen(true);
+                              if (o.has_flipkart_combined || o.has_flipkart_invoice) {
+                                openSavedFlipkartPdf(o.id, 'invoice', false);
+                              } else {
+                                setPrintOrder(o);
+                                setIsInvoiceOpen(true);
+                              }
                             }}
-                            className="p-1.5 text-gray-400 hover:text-[#541B2B] rounded-lg hover:bg-[#F5EFE5] transition-colors"
-                            title="GST Tax Invoice"
+                            className={`p-1.5 rounded-lg transition-colors ${
+                              o.has_flipkart_combined || o.has_flipkart_invoice
+                                ? 'text-blue-700 bg-blue-50 hover:bg-blue-100'
+                                : 'text-gray-400 hover:text-[#541B2B] hover:bg-[#F5EFE5]'
+                            }`}
+                            title={o.has_flipkart_combined ? 'Flipkart Saved Invoice PDF' : 'GST Tax Invoice'}
                           >
                             <FileText className="w-4 h-4" />
                           </button>
@@ -1271,6 +1319,12 @@ function AdminOrdersPage() {
         isOpen={isFlipkartCsvOpen}
         onClose={() => setIsFlipkartCsvOpen(false)}
         allVariants={allVariants}
+      />
+
+      {/* Modal: Auto-Create / Overwrite Order from Flipkart 1-Page Label + Invoice PDF */}
+      <FlipkartPdfImportModal
+        isOpen={isFlipkartPdfOpen}
+        onClose={() => setIsFlipkartPdfOpen(false)}
       />
 
       {/* Modal: Rapid Web Scan & Manual Dispatch Desk */}

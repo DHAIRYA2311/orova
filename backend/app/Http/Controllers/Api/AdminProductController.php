@@ -148,7 +148,7 @@ class AdminProductController extends Controller
      */
     public function show($id)
     {
-        $product = Product::with(['category', 'collections', 'variants'])->findOrFail($id);
+        $product = Product::with(['category', 'collections', 'variants', 'documents.uploader:id,name'])->findOrFail($id);
         return response()->json($product);
     }
 
@@ -597,5 +597,206 @@ class AdminProductController extends Controller
         }
 
         return response()->json(['message' => 'No files were uploaded.'], 400);
+    }
+
+    /**
+     * Serve persisted media asset from MySQL (with fallback to public storage disk).
+     */
+    public function serveMediaAsset(string $assetKey)
+    {
+        $cleanKey = basename($assetKey);
+        $asset = \App\Models\MediaAsset::where('asset_key', $cleanKey)->first();
+        if ($asset) {
+            $bytes = base64_decode($asset->content_b64, true);
+            if ($bytes !== false) {
+                return response($bytes, 200, [
+                    'Content-Type' => $asset->mime_type ?: 'image/webp',
+                    'Content-Length' => strlen($bytes),
+                    'Cache-Control' => 'public, max-age=31536000, immutable',
+                ]);
+            }
+        }
+
+        $diskPath = storage_path('app/public/products/' . $cleanKey);
+        if (is_file($diskPath)) {
+            return response()->file($diskPath, [
+                'Cache-Control' => 'public, max-age=31536000, immutable',
+            ]);
+        }
+
+        return response()->json(['message' => 'Media not found'], 404);
+    }
+
+    /**
+     * Upload & attach multiple images directly onto a product in Product View.
+     */
+    public function uploadProductImages(Request $request, $id)
+    {
+        $product = Product::findOrFail($id);
+        $request->validate([
+            'image' => 'nullable|file|image|mimes:jpeg,png,jpg,webp,svg,gif|max:10240',
+            'images' => 'nullable|array',
+            'images.*' => 'file|image|mimes:jpeg,png,jpg,webp,svg,gif|max:10240',
+            'set_primary' => 'nullable|boolean',
+        ]);
+
+        $files = [];
+        if ($request->hasFile('image')) {
+            $files[] = $request->file('image');
+        }
+        if ($request->hasFile('images')) {
+            foreach ($request->file('images') as $f) {
+                $files[] = $f;
+            }
+        }
+        if (empty($files)) {
+            return response()->json(['message' => 'Please select at least one image.'], 422);
+        }
+
+        $newUrls = [];
+        foreach ($files as $f) {
+            $stored = \App\Services\ImageOptimizationService::storeOptimized($f, 'products', '', 1200, 84);
+            $newUrls[] = $stored['url'];
+        }
+
+        $existingGallery = is_array($product->gallery_images) ? $product->gallery_images : [];
+        $setPrimary = filter_var($request->input('set_primary', false), FILTER_VALIDATE_BOOLEAN);
+        $primary = $product->primary_image;
+
+        if ($setPrimary || empty($primary)) {
+            if (!empty($primary) && !in_array($primary, $existingGallery, true)) {
+                $existingGallery[] = $primary;
+            }
+            $primary = $newUrls[0];
+            $remaining = array_slice($newUrls, 1);
+        } else {
+            $remaining = $newUrls;
+        }
+
+        $mergedGallery = array_values(array_unique(array_filter(
+            array_merge($existingGallery, $remaining),
+            fn ($u) => $u && $u !== $primary
+        )));
+
+        $product->update([
+            'primary_image' => $primary,
+            'gallery_images' => $mergedGallery,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => count($newUrls) . ' image(s) uploaded to product.',
+            'uploaded_urls' => $newUrls,
+            'product' => $product->fresh(['category', 'collections', 'variants', 'documents.uploader:id,name']),
+        ]);
+    }
+
+    /**
+     * List all admin documents attached to a product.
+     */
+    public function listDocuments($id)
+    {
+        $product = Product::findOrFail($id);
+        $docs = $product->documents()->with('uploader:id,name')->get();
+        return response()->json(['documents' => $docs]);
+    }
+
+    /**
+     * Upload one or more documents (PDF, DOC, XLS, Image, TXT) onto a product (stored in MySQL).
+     */
+    public function storeDocument(Request $request, $id)
+    {
+        $product = Product::findOrFail($id);
+        $request->validate([
+            'file' => 'nullable|file|max:15360',
+            'files' => 'nullable|array',
+            'files.*' => 'file|max:15360',
+            'title' => 'nullable|string|max:255',
+            'category' => 'nullable|string|max:80',
+        ]);
+
+        $uploads = [];
+        if ($request->hasFile('file')) {
+            $uploads[] = $request->file('file');
+        }
+        if ($request->hasFile('files')) {
+            foreach ($request->file('files') as $f) {
+                $uploads[] = $f;
+            }
+        }
+        if (empty($uploads)) {
+            return response()->json(['message' => 'Please select a document to upload.'], 422);
+        }
+
+        $user = auth()->user();
+        $category = trim((string) ($request->input('category') ?: 'general'));
+        $customTitle = trim((string) ($request->input('title') ?: ''));
+        $created = [];
+
+        foreach ($uploads as $idx => $file) {
+            $raw = file_get_contents($file->getRealPath());
+            if ($raw === false) {
+                continue;
+            }
+            $origName = $file->getClientOriginalName();
+            $title = $customTitle !== ''
+                ? (count($uploads) > 1 ? "{$customTitle} (" . ($idx + 1) . ')' : $customTitle)
+                : pathinfo($origName, PATHINFO_FILENAME);
+
+            $doc = \App\Models\ProductDocument::create([
+                'product_id' => $product->id,
+                'title' => $title ?: $origName,
+                'category' => $category,
+                'file_name' => $origName,
+                'mime_type' => $file->getMimeType() ?: 'application/octet-stream',
+                'file_size' => strlen($raw),
+                'file_data_b64' => base64_encode($raw),
+                'uploaded_by' => $user ? $user->id : null,
+            ]);
+            $created[] = $doc->load('uploader:id,name');
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => count($created) . ' document(s) uploaded.',
+            'documents' => $created,
+            'product' => $product->fresh(['category', 'collections', 'variants', 'documents.uploader:id,name']),
+        ], 201);
+    }
+
+    /**
+     * Stream or download a stored product document from MySQL.
+     */
+    public function downloadDocument(Request $request, $productId, $docId)
+    {
+        $doc = \App\Models\ProductDocument::where('product_id', $productId)->findOrFail($docId);
+        $bytes = base64_decode($doc->file_data_b64, true);
+        if ($bytes === false) {
+            return response()->json(['message' => 'Stored document bytes unreadable.'], 500);
+        }
+
+        $disposition = $request->boolean('download') ? 'attachment' : 'inline';
+        $safeName = str_replace(['"', "\r", "\n"], '', $doc->file_name);
+
+        return response($bytes, 200, [
+            'Content-Type' => $doc->mime_type ?: 'application/pdf',
+            'Content-Length' => strlen($bytes),
+            'Content-Disposition' => "{$disposition}; filename=\"{$safeName}\"",
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    /**
+     * Delete a product document.
+     */
+    public function destroyDocument($productId, $docId)
+    {
+        $doc = \App\Models\ProductDocument::where('product_id', $productId)->findOrFail($docId);
+        $doc->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Product document removed.',
+        ]);
     }
 }

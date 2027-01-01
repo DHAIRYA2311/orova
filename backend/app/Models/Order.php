@@ -15,6 +15,8 @@ class Order extends Model
         'order_number',
         'external_order_id',
         'external_order_item_id',
+        'flipkart_invoice_number',
+        'flipkart_invoice_date',
         'customer_id',
         'customer_name',
         'customer_email',
@@ -58,6 +60,9 @@ class Order extends Model
         'courier_partner',
         'tracking_number',
         'tracking_url',
+        'has_flipkart_label',
+        'has_flipkart_invoice',
+        'has_flipkart_combined',
         'ekart_last_status',
         'ekart_last_city',
         'ekart_last_synced_at',
@@ -88,7 +93,16 @@ class Order extends Model
         'returned_at' => 'datetime',
         'ekart_last_synced_at' => 'datetime',
         'ekart_tracking_events' => 'array',
+        'flipkart_invoice_date' => 'datetime',
+        'has_flipkart_label' => 'boolean',
+        'has_flipkart_invoice' => 'boolean',
+        'has_flipkart_combined' => 'boolean',
     ];
+
+    public function documents(): HasMany
+    {
+        return $this->hasMany(OrderDocument::class);
+    }
 
     public function customer(): BelongsTo
     {

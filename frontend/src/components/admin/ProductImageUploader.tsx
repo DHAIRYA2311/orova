@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { UploadCloud, ImageOff, X, Star, Loader2, Plus } from 'lucide-react';
 import axios from '@/lib/axios';
+import { normalizeMediaUrl } from '@/lib/media';
 
 interface ProductImageUploaderProps {
   primaryImage?: string;
@@ -211,7 +212,7 @@ export function ProductImageUploader({
                     </div>
                   ) : (
                     <img
-                      src={imgUrl}
+                      src={normalizeMediaUrl(imgUrl) || imgUrl}
                       alt={`Product photo ${idx + 1}`}
                       className="w-full h-full object-cover"
                       onError={() => {

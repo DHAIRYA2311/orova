@@ -1,5 +1,6 @@
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
+import * as FileSystem from 'expo-file-system/legacy';
 import {
   formatCurrency,
   formatDateOnly,
@@ -14,6 +15,41 @@ function escapeHtml(val: unknown): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+export async function downloadAndOpenAuthFile(
+  fullUrl: string,
+  token: string | null,
+  fileName: string,
+  mimeType = 'application/pdf',
+  mode: 'print' | 'share' = 'share'
+) {
+  const safeName = (fileName || `orova-doc-${Date.now()}.pdf`).replace(/[^A-Za-z0-9._-]+/g, '_');
+  const destUri = `${FileSystem.cacheDirectory || FileSystem.documentDirectory}${Date.now()}_${safeName}`;
+
+  const result = await FileSystem.downloadAsync(fullUrl, destUri, {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  });
+
+  if (result.status < 200 || result.status >= 300) {
+    throw new Error(`Could not download document (HTTP ${result.status})`);
+  }
+
+  if (mode === 'print' && mimeType.includes('pdf')) {
+    await Print.printAsync({ uri: result.uri });
+    return;
+  }
+
+  const canShare = await Sharing.isAvailableAsync();
+  if (canShare) {
+    await Sharing.shareAsync(result.uri, {
+      mimeType: mimeType || 'application/pdf',
+      dialogTitle: safeName,
+      UTI: mimeType.includes('pdf') ? 'com.adobe.pdf' : undefined,
+    });
+  } else {
+    throw new Error('Sharing / file viewer is unavailable on this device.');
+  }
 }
 
 export async function printOrSharePdf(html: string, mode: 'print' | 'share', dialogTitle: string) {

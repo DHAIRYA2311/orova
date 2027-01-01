@@ -28,6 +28,8 @@ import {
   RotateCcw,
   QrCode,
   Edit3,
+  UploadCloud,
+  Download,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ShippingSlipDocument } from '@/components/print/ShippingSlipDocument';
@@ -102,6 +104,48 @@ function AdminOrderDetailPage() {
 
   const slipPrintRef = useRef<HTMLDivElement>(null);
   const invoicePrintRef = useRef<HTMLDivElement>(null);
+  const [flipkartPdfUploading, setFlipkartPdfUploading] = useState(false);
+
+  const openSavedFlipkartPdf = async (type: 'label' | 'invoice' | 'combined', download = false) => {
+    try {
+      const res = await axios.get(`/api/admin/orders/${id}/flipkart-pdf?type=${type}${download ? '&download=1' : ''}`, {
+        responseType: 'blob',
+      });
+      const blobUrl = URL.createObjectURL(res.data);
+      if (download) {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = `flipkart-${type}-${order?.order_number || id}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+      } else {
+        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Could not open Flipkart PDF.');
+    }
+  };
+
+  const handleAttachFlipkartPdf = async (file: File | null) => {
+    if (!file) return;
+    setFlipkartPdfUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('pdf', file);
+      const res = await axios.post(`/api/admin/orders/${id}/flipkart-pdf`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      toast.success(res.data?.message || 'Flipkart PDF saved!');
+      queryClient.invalidateQueries({ queryKey: ['admin-order-detail', id] });
+      queryClient.invalidateQueries({ queryKey: ['admin-orders'] });
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to upload Flipkart PDF.');
+    } finally {
+      setFlipkartPdfUploading(false);
+    }
+  };
 
   useEffect(() => {
     if (order) {
@@ -366,21 +410,53 @@ function AdminOrderDetailPage() {
 
           <button
             type="button"
-            onClick={() => setIsPackingSlipOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-gray-300 bg-white text-xs font-bold text-gray-900 hover:bg-gray-50 shadow-2xs"
+            onClick={() => {
+              if (order.has_flipkart_combined || order.has_flipkart_label) {
+                openSavedFlipkartPdf('label', false);
+              } else {
+                setIsPackingSlipOpen(true);
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold shadow-2xs ${
+              order.has_flipkart_combined || order.has_flipkart_label
+                ? 'border border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100'
+                : 'border border-gray-300 bg-white text-gray-900 hover:bg-gray-50'
+            }`}
           >
             <Printer className="w-3.5 h-3.5" />
-            <span>Shipping Slip</span>
+            <span>{order.has_flipkart_combined || order.has_flipkart_label ? 'Flipkart Shipping Label' : 'Shipping Slip'}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => setIsInvoiceOpen(true)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#541B2B] text-white text-xs font-bold hover:bg-[#3f1420] shadow-sm transition-colors"
+            onClick={() => {
+              if (order.has_flipkart_combined || order.has_flipkart_invoice) {
+                openSavedFlipkartPdf('invoice', false);
+              } else {
+                setIsInvoiceOpen(true);
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors ${
+              order.has_flipkart_combined || order.has_flipkart_invoice
+                ? 'bg-blue-700 text-white hover:bg-blue-800'
+                : 'bg-[#541B2B] text-white hover:bg-[#3f1420]'
+            }`}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>GST Tax Invoice</span>
+            <span>{order.has_flipkart_combined || order.has_flipkart_invoice ? 'Flipkart Tax Invoice' : 'GST Tax Invoice'}</span>
           </button>
+
+          {(order.has_flipkart_combined || order.has_flipkart_label || order.has_flipkart_invoice) && (
+            <button
+              type="button"
+              onClick={() => openSavedFlipkartPdf('combined', false)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-blue-200 bg-white text-xs font-bold text-blue-800 hover:bg-blue-50"
+              title="Open 1-page combined Flipkart Label + Invoice"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>1-Page Both</span>
+            </button>
+          )}
 
           {canProcessReturn && (
             <button
@@ -625,6 +701,84 @@ function AdminOrderDetailPage() {
               </div>
             </div>
           </div>
+
+          {/* Flipkart Saved Label & Invoice PDF Card */}
+          {(order.source === 'flipkart' || order.has_flipkart_combined) && (
+            <div className="bg-blue-50/70 rounded-2xl border border-blue-200 p-5 shadow-2xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-blue-950 flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-blue-700" />
+                    <span>Flipkart Original Shipping Label &amp; Tax Invoice PDF</span>
+                  </h3>
+                  <p className="text-[11px] text-blue-800/80 mt-0.5">
+                    {order.flipkart_invoice_number ? `FK Invoice: ${order.flipkart_invoice_number} • ` : ''}
+                    {order.has_flipkart_combined
+                      ? 'Saved from Flipkart PDF (Label + Invoice ready to print/download instead of OROVA templates).'
+                      : 'No Flipkart PDF uploaded on this order yet. Upload your 1-page Flipkart PDF to attach it.'}
+                  </p>
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-700 text-white text-xs font-bold hover:bg-blue-800 cursor-pointer transition-colors">
+                  <UploadCloud className="w-3.5 h-3.5" />
+                  <span>{flipkartPdfUploading ? 'Saving PDF...' : order.has_flipkart_combined ? 'Replace Flipkart PDF' : 'Upload Flipkart PDF'}</span>
+                  <input
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    disabled={flipkartPdfUploading}
+                    className="hidden"
+                    onChange={(e) => {
+                      handleAttachFlipkartPdf(e.target.files?.[0] || null);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+
+              {order.has_flipkart_combined && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openSavedFlipkartPdf('label', true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-blue-200 text-xs font-bold text-blue-900 hover:bg-blue-100/70"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Shipping Label PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSavedFlipkartPdf('invoice', true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-blue-200 text-xs font-bold text-blue-900 hover:bg-blue-100/70"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Tax Invoice PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSavedFlipkartPdf('combined', true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-blue-200 text-xs font-bold text-blue-900 hover:bg-blue-100/70"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download 1-Page Combined PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsPackingSlipOpen(true)}
+                    className="text-[11px] font-semibold text-gray-500 hover:text-gray-800 underline ml-auto"
+                  >
+                    OROVA Slip
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsInvoiceOpen(true)}
+                    className="text-[11px] font-semibold text-gray-500 hover:text-gray-800 underline"
+                  >
+                    OROVA Invoice
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* B. Contextual Fulfillment & Verification Workflow Card */}
           {order.status === 'pending_verification' && (

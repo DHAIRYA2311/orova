@@ -15,9 +15,10 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as DocumentPicker from 'expo-document-picker';
 import { WebView } from 'react-native-webview';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, getApiBaseUrl } from '../lib/api';
+import { api, getApiBaseUrl, getAuthToken } from '../lib/api';
 import {
   Badge,
   BarcodeScannerModal,
@@ -31,6 +32,7 @@ import {
 import {
   buildOrderInvoiceHtml,
   buildPackingSlipHtml,
+  downloadAndOpenAuthFile,
   printOrSharePdf,
 } from '../lib/pdfTemplates';
 import { COLORS, extractApiError, formatCurrency, formatDateTime } from '../theme';
@@ -335,6 +337,18 @@ export function OrdersScreen() {
     if (!activeOrder) return;
     setPdfBusy(true);
     try {
+      if (activeOrder.has_flipkart_combined) {
+        const type = kind === 'invoice' ? 'invoice' : 'label';
+        const url = `${apiBase.replace(/\/+$/, '')}/api/admin/orders/${activeOrder.id}/flipkart-pdf?type=${type}`;
+        await downloadAndOpenAuthFile(
+          url,
+          getAuthToken(),
+          `flipkart-${type}-${activeOrder.order_number}.pdf`,
+          'application/pdf',
+          mode
+        );
+        return;
+      }
       const html =
         kind === 'invoice'
           ? buildOrderInvoiceHtml(activeOrder, settingsData, apiBase)
@@ -344,6 +358,240 @@ export function OrdersScreen() {
       Alert.alert('PDF Error', extractApiError(err, 'Failed to render PDF.'));
     } finally {
       setPdfBusy(false);
+    }
+  };
+
+  const handleOpenFlipkartCombined = async (mode: 'print' | 'share') => {
+    if (!activeOrder) return;
+    setPdfBusy(true);
+    try {
+      const url = `${apiBase.replace(/\/+$/, '')}/api/admin/orders/${activeOrder.id}/flipkart-pdf?type=combined`;
+      await downloadAndOpenAuthFile(
+        url,
+        getAuthToken(),
+        `flipkart-combined-${activeOrder.order_number}.pdf`,
+        'application/pdf',
+        mode
+      );
+    } catch (err: any) {
+      Alert.alert('PDF Error', extractApiError(err, 'Could not open Flipkart PDF.'));
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  const handlePrintOrovaFallback = async (kind: 'invoice' | 'slip', mode: 'print' | 'share') => {
+    if (!activeOrder) return;
+    setPdfBusy(true);
+    try {
+      const html =
+        kind === 'invoice'
+          ? buildOrderInvoiceHtml(activeOrder, settingsData, apiBase)
+          : buildPackingSlipHtml(activeOrder, settingsData);
+      await printOrSharePdf(html, mode, `${activeOrder.order_number}-${kind}.pdf`);
+    } catch (err: any) {
+      Alert.alert('PDF Error', extractApiError(err, 'Failed to render PDF.'));
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
+  // Flipkart 1-Page PDF Import Modal State
+  const [fkPdfModalOpen, setFkPdfModalOpen] = useState(false);
+  const [fkPdfFile, setFkPdfFile] = useState<{ uri: string; name: string; mimeType: string } | null>(null);
+  const [fkPdfParsing, setFkPdfParsing] = useState(false);
+  const [fkPdfSaving, setFkPdfSaving] = useState(false);
+  const [fkExistingOrder, setFkExistingOrder] = useState<any | null>(null);
+  const [fkExtOrderId, setFkExtOrderId] = useState('');
+  const [fkTracking, setFkTracking] = useState('');
+  const [fkCourier, setFkCourier] = useState('Ekart Logistics');
+  const [fkInvoiceNo, setFkInvoiceNo] = useState('');
+  const [fkOrderDate, setFkOrderDate] = useState('');
+  const [fkPaymentMethod, setFkPaymentMethod] = useState<'marketplace_prepaid' | 'cod'>('marketplace_prepaid');
+  const [fkOrderStatus, setFkOrderStatus] = useState<'packed' | 'shipped' | 'confirmed' | 'delivered'>('packed');
+  const [fkTotalAmount, setFkTotalAmount] = useState('');
+  const [fkCustName, setFkCustName] = useState('');
+  const [fkCustPhone, setFkCustPhone] = useState('');
+  const [fkAddress, setFkAddress] = useState('');
+  const [fkCity, setFkCity] = useState('');
+  const [fkState, setFkState] = useState('');
+  const [fkPincode, setFkPincode] = useState('');
+  const [fkVariantId, setFkVariantId] = useState('');
+  const [fkQty, setFkQty] = useState('1');
+  const [fkUnitPrice, setFkUnitPrice] = useState('');
+  const [fkReplaceItems, setFkReplaceItems] = useState(true);
+  const [fkAttaching, setFkAttaching] = useState(false);
+
+  const pickAndParseFlipkartPdf = async () => {
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        multiple: false,
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets?.[0]?.uri) return;
+      const asset = picked.assets[0];
+      const fileObj = {
+        uri: asset.uri,
+        name: asset.name || `flipkart-${Date.now()}.pdf`,
+        mimeType: asset.mimeType || 'application/pdf',
+      };
+      setFkPdfFile(fileObj);
+      setFkPdfParsing(true);
+
+      const fd = new FormData();
+      fd.append('pdf', fileObj as any);
+      const token = getAuthToken();
+      const resp = await fetch(`${apiBase.replace(/\/+$/, '')}/api/admin/orders/flipkart-pdf/parse`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: fd,
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Could not parse Flipkart PDF.');
+
+      const p = json?.parsed || {};
+      setFkExistingOrder(p.existing_order || null);
+      setFkExtOrderId(p.external_order_id || '');
+      setFkTracking(p.tracking_number || '');
+      setFkCourier(p.courier_partner || 'Ekart Logistics');
+      setFkInvoiceNo(p.flipkart_invoice_number || '');
+      setFkOrderDate(p.order_date ? String(p.order_date).slice(0, 10) : '');
+      setFkPaymentMethod(p.payment_method === 'cod' ? 'cod' : 'marketplace_prepaid');
+      setFkOrderStatus(p.tracking_number ? 'packed' : 'confirmed');
+      setFkTotalAmount(p.total_amount ? String(p.total_amount) : '');
+      setFkCustName(p.customer_name || '');
+      setFkCustPhone(p.customer_phone || '');
+      setFkAddress(p.shipping_address || '');
+      setFkCity(p.shipping_city || '');
+      setFkState(p.shipping_state || '');
+      setFkPincode(p.shipping_pincode || '');
+
+      const firstItem = Array.isArray(p.matched_items) ? p.matched_items[0] : null;
+      if (firstItem) {
+        setFkVariantId(String(firstItem.product_variant_id));
+        setFkQty(String(firstItem.quantity || 1));
+        setFkUnitPrice(String(firstItem.unit_price || ''));
+      } else if (variantOptions[0]) {
+        setFkVariantId(variantOptions[0].value);
+        setFkQty('1');
+        setFkUnitPrice(p.total_amount ? String(p.total_amount) : String(variantOptions[0].price));
+      }
+    } catch (err: any) {
+      Alert.alert('PDF Parse Failed', extractApiError(err, err?.message || 'Could not extract Flipkart PDF.'));
+    } finally {
+      setFkPdfParsing(false);
+    }
+  };
+
+  const handleCommitFlipkartPdf = async () => {
+    if (!fkPdfFile) {
+      Alert.alert('PDF Required', 'Tap Pick Flipkart PDF first.');
+      return;
+    }
+    if (!fkExistingOrder && !fkVariantId) {
+      Alert.alert('SKU Required', 'Select a Product Variant / SKU.');
+      return;
+    }
+    setFkPdfSaving(true);
+    try {
+      const fd = new FormData();
+      fd.append('pdf', fkPdfFile as any);
+      if (fkExistingOrder?.id) fd.append('overwrite_order_id', String(fkExistingOrder.id));
+      if (fkExtOrderId.trim()) fd.append('external_order_id', fkExtOrderId.trim());
+      if (fkTracking.trim()) fd.append('tracking_number', fkTracking.trim());
+      fd.append('courier_partner', fkCourier.trim() || 'Ekart Logistics');
+      if (fkInvoiceNo.trim()) fd.append('flipkart_invoice_number', fkInvoiceNo.trim());
+      if (fkOrderDate.trim()) {
+        fd.append('order_date', fkOrderDate.trim());
+        fd.append('flipkart_invoice_date', fkOrderDate.trim());
+      }
+      fd.append('payment_method', fkPaymentMethod);
+      fd.append('status', fkOrderStatus);
+      if (fkTotalAmount.trim()) fd.append('total_amount', fkTotalAmount.trim());
+      fd.append('customer_name', fkCustName.trim());
+      fd.append('customer_phone', fkCustPhone.trim());
+      fd.append('shipping_address', fkAddress.trim());
+      fd.append('shipping_city', fkCity.trim());
+      fd.append('shipping_state', fkState.trim());
+      fd.append('shipping_pincode', fkPincode.trim());
+      fd.append('replace_items', fkReplaceItems ? '1' : '0');
+      if (fkVariantId) {
+        fd.append(
+          'items',
+          JSON.stringify([
+            {
+              product_variant_id: Number(fkVariantId),
+              quantity: Math.max(1, Number(fkQty || 1)),
+              unit_price: fkUnitPrice ? Number(fkUnitPrice) : undefined,
+            },
+          ])
+        );
+      }
+
+      const token = getAuthToken();
+      const resp = await fetch(`${apiBase.replace(/\/+$/, '')}/api/admin/orders/flipkart-pdf/commit`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: fd,
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Could not save Flipkart order.');
+
+      queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
+      queryClient.invalidateQueries({ queryKey: ['mobile-inventory'] });
+      setFkPdfModalOpen(false);
+      Alert.alert('Saved', json?.message || 'Flipkart order & PDFs saved!');
+    } catch (err: any) {
+      Alert.alert('Save Failed', extractApiError(err, err?.message || 'Could not save Flipkart PDF order.'));
+    } finally {
+      setFkPdfSaving(false);
+    }
+  };
+
+  const handleAttachFlipkartPdfToActive = async () => {
+    if (!activeOrder) return;
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        multiple: false,
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets?.[0]?.uri) return;
+      const asset = picked.assets[0];
+      setFkAttaching(true);
+
+      const fd = new FormData();
+      fd.append('pdf', {
+        uri: asset.uri,
+        name: asset.name || `flipkart-${activeOrder.id}.pdf`,
+        type: asset.mimeType || 'application/pdf',
+      } as any);
+
+      const token = getAuthToken();
+      const resp = await fetch(`${apiBase.replace(/\/+$/, '')}/api/admin/orders/${activeOrder.id}/flipkart-pdf`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: fd,
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Failed to upload Flipkart PDF.');
+      if (json?.order) setActiveOrder(json.order);
+      queryClient.invalidateQueries({ queryKey: ['mobile-orders'] });
+      Alert.alert('Attached', json?.message || 'Flipkart PDF saved on order!');
+    } catch (err: any) {
+      Alert.alert('Error', extractApiError(err, err?.message || 'Could not attach Flipkart PDF.'));
+    } finally {
+      setFkAttaching(false);
     }
   };
 
@@ -496,6 +744,16 @@ export function OrdersScreen() {
             </Pressable>
           );
         })}
+        <Pressable
+          onPress={() => {
+            setFkPdfFile(null);
+            setFkExistingOrder(null);
+            setFkPdfModalOpen(true);
+          }}
+          style={[styles.pill, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}
+        >
+          <Text style={[styles.pillText, { color: '#1D4ED8' }]}>+ FK PDF</Text>
+        </Pressable>
         <Pressable
           onPress={() => {
             if (!syncEkartMutation.isPending) syncEkartMutation.mutate(undefined);
@@ -706,10 +964,20 @@ export function OrdersScreen() {
 
                 {/* PDF Print / Share Actions */}
                 <Card>
-                  <Text style={styles.sectionLbl}>Documents (Invoice &amp; Packing Slip)</Text>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <Text style={[styles.sectionLbl, { marginBottom: 0 }]}>
+                      {activeOrder.has_flipkart_combined
+                        ? 'Flipkart Original Label & Invoice PDF'
+                        : 'Documents (Invoice & Packing Slip)'}
+                    </Text>
+                    {activeOrder.has_flipkart_combined ? (
+                      <Badge label="FLIPKART PDF" tone="indigo" />
+                    ) : null}
+                  </View>
+
                   <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
                     <Btn
-                      title="Share Invoice PDF"
+                      title={activeOrder.has_flipkart_combined ? 'Share FK Invoice' : 'Share Invoice PDF'}
                       icon="share-outline"
                       compact
                       loading={pdfBusy}
@@ -717,7 +985,7 @@ export function OrdersScreen() {
                       style={{ flex: 1 }}
                     />
                     <Btn
-                      title="Print Invoice"
+                      title={activeOrder.has_flipkart_combined ? 'Print FK Invoice' : 'Print Invoice'}
                       icon="print-outline"
                       variant="outline"
                       compact
@@ -728,7 +996,7 @@ export function OrdersScreen() {
                   </View>
                   <View style={{ flexDirection: 'row', gap: 8 }}>
                     <Btn
-                      title="Share Slip PDF"
+                      title={activeOrder.has_flipkart_combined ? 'Share FK Label' : 'Share Slip PDF'}
                       icon="document-text-outline"
                       variant="secondary"
                       compact
@@ -737,7 +1005,7 @@ export function OrdersScreen() {
                       style={{ flex: 1 }}
                     />
                     <Btn
-                      title="Print Slip"
+                      title={activeOrder.has_flipkart_combined ? 'Print FK Label' : 'Print Slip'}
                       icon="print-outline"
                       variant="outline"
                       compact
@@ -746,6 +1014,56 @@ export function OrdersScreen() {
                       style={{ flex: 1 }}
                     />
                   </View>
+
+                  {activeOrder.has_flipkart_combined ? (
+                    <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                      <Btn
+                        title="Share 1-Page Both"
+                        icon="documents-outline"
+                        variant="outline"
+                        compact
+                        loading={pdfBusy}
+                        onPress={() => handleOpenFlipkartCombined('share')}
+                        style={{ flex: 1 }}
+                      />
+                      <Btn
+                        title="Print 1-Page Both"
+                        icon="print-outline"
+                        variant="outline"
+                        compact
+                        loading={pdfBusy}
+                        onPress={() => handleOpenFlipkartCombined('print')}
+                        style={{ flex: 1 }}
+                      />
+                    </View>
+                  ) : null}
+
+                  {(activeOrder.source === 'flipkart' || activeOrder.has_flipkart_combined) ? (
+                    <Btn
+                      title={activeOrder.has_flipkart_combined ? 'Replace Flipkart PDF' : 'Attach Flipkart Label/Invoice PDF'}
+                      icon="cloud-upload-outline"
+                      variant="secondary"
+                      compact
+                      loading={fkAttaching}
+                      onPress={handleAttachFlipkartPdfToActive}
+                      style={{ marginTop: 10 }}
+                    />
+                  ) : null}
+
+                  {activeOrder.has_flipkart_combined ? (
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 10 }}>
+                      <Pressable onPress={() => handlePrintOrovaFallback('slip', 'print')}>
+                        <Text style={{ fontSize: 11, color: COLORS.muted, textDecorationLine: 'underline' }}>
+                          Use OROVA Slip instead
+                        </Text>
+                      </Pressable>
+                      <Pressable onPress={() => handlePrintOrovaFallback('invoice', 'print')}>
+                        <Text style={{ fontSize: 11, color: COLORS.muted, textDecorationLine: 'underline' }}>
+                          Use OROVA Invoice instead
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
                 </Card>
 
                 {/* Workflow Transitions */}
@@ -1625,6 +1943,132 @@ export function OrdersScreen() {
                 ))}
             </ScrollView>
           )}
+        </View>
+      </Modal>
+
+      {/* Import Flipkart Label & Invoice PDF Modal */}
+      <Modal visible={fkPdfModalOpen} animationType="slide" onRequestClose={() => setFkPdfModalOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: COLORS.bg, paddingTop: 42 }}>
+          <View style={styles.modalHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.modalTitle}>Import Flipkart Label &amp; Invoice PDF</Text>
+              <Text style={{ fontSize: 11, color: COLORS.muted }}>
+                Auto-parses 1-page Flipkart PDF &amp; saves original Label + Invoice
+              </Text>
+            </View>
+            <Pressable onPress={() => setFkPdfModalOpen(false)} style={{ padding: 4 }}>
+              <Ionicons name="close" size={24} color={COLORS.charcoal} />
+            </Pressable>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
+            <Btn
+              title={fkPdfFile ? `Picked: ${fkPdfFile.name}` : 'Pick Flipkart PDF from Phone'}
+              icon="document-attach-outline"
+              variant="secondary"
+              loading={fkPdfParsing}
+              onPress={pickAndParseFlipkartPdf}
+              style={{ marginBottom: 14 }}
+            />
+
+            {fkPdfFile && !fkPdfParsing ? (
+              <>
+                {fkExistingOrder ? (
+                  <Card style={{ backgroundColor: COLORS.amberBg, borderColor: '#FDE68A' }}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.amber }}>
+                      OVERWRITE MATCH: {fkExistingOrder.order_number}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: COLORS.charcoal, marginTop: 3 }}>
+                      Saving will update this existing order and attach Flipkart’s Label &amp; Invoice PDFs cleanly.
+                    </Text>
+                    <Pressable
+                      onPress={() => setFkReplaceItems((v) => !v)}
+                      style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 }}
+                    >
+                      <Ionicons
+                        name={fkReplaceItems ? 'checkbox' : 'square-outline'}
+                        size={18}
+                        color={COLORS.burgundy}
+                      />
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.charcoal }}>
+                        Overwrite SKU items too
+                      </Text>
+                    </Pressable>
+                  </Card>
+                ) : null}
+
+                <Card>
+                  <Field label="Flipkart Order ID (OD...)" value={fkExtOrderId} onChangeText={setFkExtOrderId} />
+                  <Field label="AWB / Tracking ID (FMPP...)" value={fkTracking} onChangeText={setFkTracking} />
+                  <Field label="Courier Partner" value={fkCourier} onChangeText={setFkCourier} />
+                  <Field label="Flipkart Invoice No" value={fkInvoiceNo} onChangeText={setFkInvoiceNo} />
+                  <Field label="Order Date (YYYY-MM-DD)" value={fkOrderDate} onChangeText={setFkOrderDate} placeholder="2026-12-29" />
+
+                  <SelectPickerField
+                    label="Order Status"
+                    value={fkOrderStatus}
+                    options={[
+                      { value: 'packed', label: 'Packed (RTD)' },
+                      { value: 'shipped', label: 'Shipped (In Transit)' },
+                      { value: 'delivered', label: 'Delivered (Past Order)' },
+                      { value: 'confirmed', label: 'Confirmed' },
+                    ]}
+                    onSelect={(v) => setFkOrderStatus(v as any)}
+                  />
+                  <SelectPickerField
+                    label="Payment Mode"
+                    value={fkPaymentMethod}
+                    options={[
+                      { value: 'marketplace_prepaid', label: 'Flipkart Prepaid' },
+                      { value: 'cod', label: 'Cash on Delivery (COD)' },
+                    ]}
+                    onSelect={(v) => setFkPaymentMethod(v as any)}
+                  />
+                  <Field label="Grand Total (₹)" value={fkTotalAmount} onChangeText={setFkTotalAmount} keyboardType="numeric" />
+                </Card>
+
+                <Card>
+                  <Text style={styles.sectionLbl}>Buyer &amp; Product SKU</Text>
+                  <Field label="Customer Name" value={fkCustName} onChangeText={setFkCustName} />
+                  <Field label="Address" value={fkAddress} onChangeText={setFkAddress} />
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <View style={{ flex: 1 }}>
+                      <Field label="City" value={fkCity} onChangeText={setFkCity} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Field label="PIN Code" value={fkPincode} onChangeText={setFkPincode} />
+                    </View>
+                  </View>
+                  <SelectPickerField
+                    label="Matched Variant / SKU"
+                    value={fkVariantId}
+                    options={variantOptions}
+                    onSelect={(v) => {
+                      setFkVariantId(v);
+                      const m = variantOptions.find((o) => o.value === v);
+                      if (m && !fkUnitPrice) setFkUnitPrice(String(m.price));
+                    }}
+                  />
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <View style={{ flex: 1 }}>
+                      <Field label="Qty" value={fkQty} onChangeText={setFkQty} keyboardType="numeric" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Field label="Unit Price (₹)" value={fkUnitPrice} onChangeText={setFkUnitPrice} keyboardType="numeric" />
+                    </View>
+                  </View>
+                </Card>
+
+                <Btn
+                  title={fkExistingOrder ? 'Overwrite Order & Save Flipkart PDFs' : 'Create Order & Save Flipkart PDFs'}
+                  icon="checkmark-circle-outline"
+                  variant="primary"
+                  loading={fkPdfSaving}
+                  onPress={handleCommitFlipkartPdf}
+                />
+              </>
+            ) : null}
+          </ScrollView>
         </View>
       </Modal>
     </View>

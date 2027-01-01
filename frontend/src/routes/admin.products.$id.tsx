@@ -19,10 +19,17 @@ import {
   Truck,
   X,
   Info,
-  Trash2
+  Trash2,
+  UploadCloud,
+  Download,
+  ExternalLink,
+  FolderOpen
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { ProductEditModal } from '@/components/admin/ProductEditModal';
+import { ProductImageUploader } from '@/components/admin/ProductImageUploader';
 import { CustomSelect } from '@/components/CustomSelect';
+import { normalizeMediaUrl } from '@/lib/media';
 
 export const Route = createFileRoute('/admin/products/$id')({
   component: ProductDetailPage,
@@ -34,6 +41,10 @@ function ProductDetailPage() {
   const [activeTab, setActiveTab] = useState<'overview' | 'specs' | 'variants' | 'inventory' | 'history'>('overview');
   const [isAddVariantModalOpen, setIsAddVariantModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [docTitle, setDocTitle] = useState('');
+  const [docCategory, setDocCategory] = useState('coa');
+  const [docUploading, setDocUploading] = useState(false);
 
   // Add Variant Form State
   const [varName, setVarName] = useState('');
@@ -154,6 +165,80 @@ function ProductDetailPage() {
       setEditVarError(err.response?.data?.message || 'Failed to update variant.');
     },
   });
+
+  const updateImagesMutation = useMutation({
+    mutationFn: async (payload: { primary_image: string; gallery_images: string[] }) => {
+      const res = await axios.put(`/api/admin/products/${id}`, payload);
+      return res.data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-product-detail', id] });
+      queryClient.invalidateQueries({ queryKey: ['admin-products'] });
+      toast.success('Product images saved.');
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.message || 'Failed to save product images.');
+    },
+  });
+
+  const handleUploadDocuments = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setDocUploading(true);
+    try {
+      const fd = new FormData();
+      if (files.length === 1) {
+        fd.append('file', files[0]);
+      } else {
+        Array.from(files).forEach((f) => fd.append('files[]', f));
+      }
+      if (docTitle.trim()) fd.append('title', docTitle.trim());
+      fd.append('category', docCategory);
+
+      const res = await axios.post(`/api/admin/products/${id}/documents`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      toast.success(res.data?.message || 'Document uploaded.');
+      setDocTitle('');
+      queryClient.invalidateQueries({ queryKey: ['admin-product-detail', id] });
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Document upload failed.');
+    } finally {
+      setDocUploading(false);
+    }
+  };
+
+  const handleOpenDocument = async (doc: any, download = false) => {
+    try {
+      const res = await axios.get(`/api/admin/products/${id}/documents/${doc.id}${download ? '?download=1' : ''}`, {
+        responseType: 'blob',
+      });
+      const blobUrl = URL.createObjectURL(res.data);
+      if (download) {
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = doc.file_name || `${doc.title || 'document'}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+      } else {
+        window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Could not open document.');
+    }
+  };
+
+  const handleDeleteDocument = async (docId: number) => {
+    if (!window.confirm('Remove this product document permanently?')) return;
+    try {
+      await axios.delete(`/api/admin/products/${id}/documents/${docId}`);
+      toast.success('Document removed.');
+      queryClient.invalidateQueries({ queryKey: ['admin-product-detail', id] });
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to delete document.');
+    }
+  };
 
   const handleUpdateVariantSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -367,28 +452,144 @@ function ProductDetailPage() {
                 </p>
               </div>
             </div>
+
+            {/* Product Documents Card (Admin Only) */}
+            <div className="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider flex items-center gap-2">
+                    <FolderOpen className="w-4 h-4 text-[#541B2B]" />
+                    <span>Product Documents (Admin Only)</span>
+                  </h3>
+                  <p className="text-[11px] text-gray-400 mt-0.5">
+                    Upload Lab COAs, FSSAI certificates, nutrition sheets, packaging artworks, or Flipkart sheets (stored in MySQL).
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-gray-100 text-gray-700 text-[11px] font-bold">
+                  {(product.documents || []).length} files
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end bg-gray-50/80 p-3.5 rounded-2xl border border-gray-100">
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-semibold text-gray-600 mb-1">Document Title (Optional)</label>
+                  <input
+                    type="text"
+                    value={docTitle}
+                    onChange={(e) => setDocTitle(e.target.value)}
+                    placeholder="e.g., Batch COA / FSSAI Report"
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-4">
+                  <label className="block text-[11px] font-semibold text-gray-600 mb-1">Category</label>
+                  <CustomSelect
+                    value={docCategory}
+                    onChange={setDocCategory}
+                    options={[
+                      { value: 'coa', label: 'Lab COA / Quality' },
+                      { value: 'fssai', label: 'FSSAI / Nutrition' },
+                      { value: 'packaging', label: 'Packaging / Label' },
+                      { value: 'flipkart', label: 'Flipkart / Marketplace' },
+                      { value: 'spec', label: 'MSDS / Spec Sheet' },
+                      { value: 'general', label: 'General Document' },
+                    ]}
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#541B2B] text-white text-xs font-bold hover:bg-[#3f1420] cursor-pointer transition-colors">
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    <span>{docUploading ? 'Uploading...' : 'Upload Docs'}</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,image/*"
+                      disabled={docUploading}
+                      className="hidden"
+                      onChange={(e) => {
+                        handleUploadDocuments(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {(product.documents || []).length > 0 ? (
+                <div className="divide-y divide-gray-100 rounded-xl border border-gray-100 overflow-hidden">
+                  {(product.documents || []).map((doc: any) => (
+                    <div
+                      key={doc.id}
+                      className="px-4 py-3 bg-white hover:bg-gray-50/70 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-[#F5EFE5] text-[#541B2B] flex items-center justify-center shrink-0">
+                          <FileText className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-gray-900 truncate">{doc.title}</p>
+                          <p className="text-[11px] text-gray-400 truncate">
+                            <span className="uppercase font-semibold text-gray-600">{doc.category}</span> &bull; {doc.file_name} &bull;{' '}
+                            {doc.file_size ? `${(doc.file_size / 1024).toFixed(1)} KB` : '—'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDocument(doc, false)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>View</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDocument(doc, true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-gray-200 bg-white text-xs font-semibold text-gray-700 hover:bg-gray-50"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Save</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDocument(doc.id)}
+                          className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50"
+                          title="Delete document"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="py-6 rounded-xl border border-dashed border-gray-200 text-center text-xs text-gray-400">
+                  No documents uploaded for this product yet.
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="space-y-6">
             <div className="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider">
-                  Product Images
+                  Product Images ({(product.primary_image ? 1 : 0) + (Array.isArray(product.gallery_images) ? product.gallery_images.length : 0)})
                 </h3>
-                <button
-                  onClick={() => setIsEditModalOpen(true)}
-                  className="text-xs text-[#EA580C] hover:underline font-semibold flex items-center gap-1"
-                >
-                  <Edit3 className="w-3 h-3" />
-                  <span>Manage</span>
-                </button>
+                {updateImagesMutation.isPending && (
+                  <span className="text-[11px] font-semibold text-orange-600">Saving...</span>
+                )}
               </div>
 
               {product.primary_image ? (
                 <div className="space-y-3">
-                  <div className="relative rounded-xl overflow-hidden border border-gray-100 bg-gray-50 aspect-video">
+                  <div
+                    onClick={() => setLightboxUrl(normalizeMediaUrl(product.primary_image) || product.primary_image)}
+                    className="relative rounded-xl overflow-hidden border border-gray-100 bg-gray-50 aspect-video cursor-zoom-in"
+                  >
                     <img
-                      src={product.primary_image}
+                      src={normalizeMediaUrl(product.primary_image) || product.primary_image}
                       alt={product.name}
                       className="w-full h-full object-cover"
                     />
@@ -396,30 +597,19 @@ function ProductDetailPage() {
                       Primary
                     </span>
                   </div>
+                </div>
+              ) : null}
 
-                  {Array.isArray(product.gallery_images) && product.gallery_images.length > 0 && (
-                    <div className="space-y-1.5 pt-2">
-                      <p className="text-[11px] text-gray-400 font-medium">Gallery Images ({product.gallery_images.length})</p>
-                      <div className="flex flex-wrap gap-2">
-                        {product.gallery_images.map((img: string, i: number) => (
-                          <div key={i} className="w-14 h-14 rounded-lg overflow-hidden border border-gray-200 bg-gray-50">
-                            <img src={img} alt={`Gallery ${i + 1}`} className="w-full h-full object-cover" />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div 
-                  onClick={() => setIsEditModalOpen(true)}
-                  className="w-full h-44 rounded-xl border border-dashed border-gray-200 bg-gray-50 flex flex-col items-center justify-center text-gray-400 text-xs gap-2 cursor-pointer hover:border-gray-400 hover:bg-gray-100/50 transition-colors"
-                >
-                  <Package className="w-8 h-8 text-gray-300" />
-                  <span className="font-medium text-gray-600">No images uploaded</span>
-                  <span className="text-[11px] text-[#EA580C] font-semibold">Click to upload images</span>
-                </div>
-              )}
+              <ProductImageUploader
+                primaryImage={product.primary_image || ''}
+                galleryImages={Array.isArray(product.gallery_images) ? product.gallery_images : []}
+                onChange={(nextPrimary, nextGallery) => {
+                  updateImagesMutation.mutate({
+                    primary_image: nextPrimary,
+                    gallery_images: nextGallery,
+                  });
+                }}
+              />
             </div>
           </div>
         </div>
@@ -1046,6 +1236,20 @@ function ProductDetailPage() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* Lightbox Image Preview */}
+      {lightboxUrl && (
+        <div
+          onClick={() => setLightboxUrl(null)}
+          className="fixed inset-0 z-70 bg-black/80 backdrop-blur-xs flex items-center justify-center p-6 cursor-zoom-out"
+        >
+          <img
+            src={lightboxUrl}
+            alt={product.name}
+            className="max-w-full max-h-[85vh] rounded-2xl shadow-2xl object-contain"
+          />
         </div>
       )}
 

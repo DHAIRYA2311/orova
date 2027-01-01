@@ -23,8 +23,13 @@ export function normalizeMediaUrl(url?: string | null): string | undefined {
     return undefined;
   }
 
-  // Ensure relative storage paths resolve cleanly locally and across Vercel <-> Render domains
-  if (trimmed.startsWith("storage/") || trimmed.startsWith("/storage/")) {
+  // Ensure relative storage or persisted API media paths resolve cleanly across Vercel <-> Render domains
+  if (
+    trimmed.startsWith("storage/") ||
+    trimmed.startsWith("/storage/") ||
+    trimmed.startsWith("api/media/") ||
+    trimmed.startsWith("/api/media/")
+  ) {
     const cleanPath = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
     const backendBase =
       typeof import.meta !== "undefined" && (import.meta as any).env?.VITE_BACKEND_URL

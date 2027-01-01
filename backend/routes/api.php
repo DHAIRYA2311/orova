@@ -106,8 +106,9 @@ Route::prefix('public')->group(function () {
     Route::get('/auth/verify-reset-token', [AuthController::class, 'verifyResetToken']);
 });
 
-// Root-level public settings
+// Root-level public settings & persisted product media
 Route::get('/settings', [AdminSettingController::class, 'publicSettings']);
+Route::get('/media/{assetKey}', [AdminProductController::class, 'serveMediaAsset']);
 
 // One-time browser database seed endpoint (protected by SEED_SECRET_KEY)
 Route::get('/setup/seed', [SystemSetupController::class, 'seed'])->middleware('throttle:5,1');
@@ -133,6 +134,11 @@ Route::middleware(['auth:sanctum', 'role:admin,manager'])->prefix('admin')->grou
     Route::apiResource('categories', AdminCategoryController::class);
     Route::apiResource('collections', AdminCollectionController::class);
     Route::apiResource('products', AdminProductController::class);
+    Route::post('products/{id}/images', [AdminProductController::class, 'uploadProductImages']);
+    Route::get('products/{id}/documents', [AdminProductController::class, 'listDocuments']);
+    Route::post('products/{id}/documents', [AdminProductController::class, 'storeDocument']);
+    Route::get('products/{productId}/documents/{docId}', [AdminProductController::class, 'downloadDocument']);
+    Route::delete('products/{productId}/documents/{docId}', [AdminProductController::class, 'destroyDocument']);
     Route::post('products/{productId}/variants', [AdminProductController::class, 'storeVariant']);
     Route::put('variants/{variantId}', [AdminProductController::class, 'updateVariant']);
     Route::delete('variants/{variantId}', [AdminProductController::class, 'destroyVariant']);
@@ -157,9 +163,13 @@ Route::middleware(['auth:sanctum', 'role:admin,manager'])->prefix('admin')->grou
 
     // Phase 5: Orders & Fulfillment Engine
     Route::post('orders/import-flipkart', [AdminOrderController::class, 'importFlipkartCsv']);
+    Route::post('orders/flipkart-pdf/parse', [AdminOrderController::class, 'parseFlipkartPdf']);
+    Route::post('orders/flipkart-pdf/commit', [AdminOrderController::class, 'commitFlipkartPdf']);
     Route::post('orders/scan-dispatch', [AdminOrderController::class, 'scanDispatch']);
     Route::post('orders/sync-ekart', [AdminOrderController::class, 'syncEkart']);
     Route::apiResource('orders', AdminOrderController::class);
+    Route::post('orders/{id}/flipkart-pdf', [AdminOrderController::class, 'uploadFlipkartPdfToOrder']);
+    Route::get('orders/{id}/flipkart-pdf', [AdminOrderController::class, 'downloadFlipkartPdf']);
     Route::post('orders/{id}/verify-call-payment', [AdminOrderController::class, 'verifyCallAndPayment']);
     Route::patch('orders/{id}/status', [AdminOrderController::class, 'updateStatus']);
     Route::post('orders/{id}/return', [AdminOrderController::class, 'processReturn']);

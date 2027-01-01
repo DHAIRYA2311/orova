@@ -5,6 +5,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     curl \
     unzip \
+    python3 \
+    python3-pypdf \
     libpng-dev \
     libjpeg62-turbo-dev \
     libwebp-dev \

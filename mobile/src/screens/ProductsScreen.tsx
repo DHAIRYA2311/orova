@@ -18,8 +18,10 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, getApiBaseUrl, getAuthToken } from '../lib/api';
+import { downloadAndOpenAuthFile } from '../lib/pdfTemplates';
 import {
   Badge,
   Btn,
@@ -64,6 +66,170 @@ export function ProductsScreen() {
   const [newVarMrp, setNewVarMrp] = useState('');
   const [newVarSelling, setNewVarSelling] = useState('');
   const [newVarStock, setNewVarStock] = useState('0');
+
+  // Product View Detail Modal (Multi-Image & Documents)
+  const [viewProduct, setViewProduct] = useState<any | null>(null);
+  const [viewLoading, setViewLoading] = useState(false);
+  const [viewImgUploading, setViewImgUploading] = useState(false);
+  const [docUploading, setDocUploading] = useState(false);
+  const [docTitle, setDocTitle] = useState('');
+  const [docCategory, setDocCategory] = useState('coa');
+
+  const openProductView = async (prod: any) => {
+    setViewProduct(prod);
+    setViewLoading(true);
+    try {
+      const res = await api.get(`/api/admin/products/${prod.id}`);
+      if (res.data?.id) setViewProduct(res.data);
+    } catch {
+      // keep preview item
+    } finally {
+      setViewLoading(false);
+    }
+  };
+
+  const handleUploadMultipleToView = async (source: 'camera' | 'gallery') => {
+    if (!viewProduct) return;
+    try {
+      const perm =
+        source === 'camera'
+          ? await ImagePicker.requestCameraPermissionsAsync()
+          : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission Required', `Please grant ${source} permission.`);
+        return;
+      }
+
+      const result =
+        source === 'camera'
+          ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.8 })
+          : await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              allowsMultipleSelection: true,
+              selectionLimit: 10,
+              quality: 0.8,
+            });
+
+      if (result.canceled || !result.assets?.length) return;
+
+      setViewImgUploading(true);
+      const fd = new FormData();
+      result.assets.forEach((asset, idx) => {
+        fd.append('images[]', {
+          uri: asset.uri,
+          name: asset.fileName || `product-${Date.now()}-${idx}.jpg`,
+          type: asset.mimeType || 'image/jpeg',
+        } as any);
+      });
+
+      const token = getAuthToken();
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/products/${viewProduct.id}/images`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: fd,
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Image upload failed.');
+      if (json?.product) setViewProduct(json.product);
+      queryClient.invalidateQueries({ queryKey: ['mobile-products'] });
+      Alert.alert('Uploaded', json?.message || 'Images added to product.');
+    } catch (err: any) {
+      Alert.alert('Upload Failed', extractApiError(err, err?.message || 'Could not upload images.'));
+    } finally {
+      setViewImgUploading(false);
+    }
+  };
+
+  const handleSetPrimaryOrRemoveImage = async (nextPrimary: string | null, nextGallery: string[]) => {
+    if (!viewProduct) return;
+    try {
+      const res = await api.put(`/api/admin/products/${viewProduct.id}`, {
+        primary_image: nextPrimary,
+        gallery_images: nextGallery,
+      });
+      if (res.data?.id) setViewProduct(res.data);
+      queryClient.invalidateQueries({ queryKey: ['mobile-products'] });
+    } catch (err: any) {
+      Alert.alert('Error', extractApiError(err, 'Could not update product photos.'));
+    }
+  };
+
+  const handlePickAndUploadDocument = async () => {
+    if (!viewProduct) return;
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: '*/*',
+        multiple: true,
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled || !picked.assets?.length) return;
+
+      setDocUploading(true);
+      const fd = new FormData();
+      picked.assets.forEach((asset) => {
+        fd.append('files[]', {
+          uri: asset.uri,
+          name: asset.name || `doc-${Date.now()}.pdf`,
+          type: asset.mimeType || 'application/pdf',
+        } as any);
+      });
+      if (docTitle.trim()) fd.append('title', docTitle.trim());
+      fd.append('category', docCategory);
+
+      const token = getAuthToken();
+      const resp = await fetch(`${getApiBaseUrl()}/api/admin/products/${viewProduct.id}/documents`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: fd,
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Document upload failed.');
+
+      setDocTitle('');
+      if (json?.product) setViewProduct(json.product);
+      Alert.alert('Saved', json?.message || 'Document attached to product.');
+    } catch (err: any) {
+      Alert.alert('Document Upload Failed', extractApiError(err, err?.message || 'Could not upload document.'));
+    } finally {
+      setDocUploading(false);
+    }
+  };
+
+  const handleOpenProductDocument = async (doc: any) => {
+    if (!viewProduct) return;
+    try {
+      const url = `${apiBase.replace(/\/+$/, '')}/api/admin/products/${viewProduct.id}/documents/${doc.id}`;
+      await downloadAndOpenAuthFile(url, getAuthToken(), doc.file_name || `${doc.title}.pdf`, doc.mime_type || 'application/pdf', 'share');
+    } catch (err: any) {
+      Alert.alert('Open Failed', extractApiError(err, err?.message || 'Could not open document.'));
+    }
+  };
+
+  const handleDeleteProductDocument = (doc: any) => {
+    if (!viewProduct) return;
+    Alert.alert('Delete Document', `Remove "${doc.title}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await api.delete(`/api/admin/products/${viewProduct.id}/documents/${doc.id}`);
+            const refreshed = await api.get(`/api/admin/products/${viewProduct.id}`);
+            if (refreshed.data?.id) setViewProduct(refreshed.data);
+          } catch (err: any) {
+            Alert.alert('Error', extractApiError(err, 'Could not delete document.'));
+          }
+        },
+      },
+    ]);
+  };
 
   const { data: productsData, isLoading, refetch, isRefetching } = useQuery({
     queryKey: ['mobile-products'],
@@ -369,7 +535,7 @@ export function ProductsScreen() {
             0
           );
           return (
-            <Card>
+            <Card onPress={() => openProductView(p)}>
               <View style={{ flexDirection: 'row', gap: 12 }}>
                 <View style={styles.thumb}>
                   {img ? (
@@ -405,7 +571,15 @@ export function ProductsScreen() {
 
               <View style={styles.cardActions}>
                 <Btn
-                  title="Edit & Photo"
+                  title="View & Docs"
+                  icon="eye-outline"
+                  variant="secondary"
+                  compact
+                  onPress={() => openProductView(p)}
+                  style={{ flex: 1 }}
+                />
+                <Btn
+                  title="Edit"
                   icon="create-outline"
                   variant="outline"
                   compact
@@ -413,7 +587,7 @@ export function ProductsScreen() {
                   style={{ flex: 1 }}
                 />
                 <Btn
-                  title={`Variants (${(p.variants || []).length})`}
+                  title={`SKU (${(p.variants || []).length})`}
                   icon="pricetags-outline"
                   variant="primary"
                   compact
@@ -640,6 +814,228 @@ export function ProductsScreen() {
                 }}
               />
             </View>
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
+
+      {/* Product Detail View Modal (Overview + Multi-Photo + Admin Documents) */}
+      <Modal visible={Boolean(viewProduct)} animationType="slide" onRequestClose={() => setViewProduct(null)}>
+        <SafeAreaView style={styles.modalScreen} edges={['top', 'bottom']}>
+          <View style={styles.modalHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.modalTitle} numberOfLines={1}>
+                {viewProduct?.name}
+              </Text>
+              <Text style={{ fontSize: 11, color: COLORS.muted }}>
+                {viewProduct?.product_code || 'NO CODE'} • {viewProduct?.category?.name || 'Uncategorized'}
+              </Text>
+            </View>
+            <Pressable onPress={() => setViewProduct(null)} style={{ padding: 4 }}>
+              <Ionicons name="close" size={24} color={COLORS.charcoal} />
+            </Pressable>
+          </View>
+
+          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 }}>
+            {viewLoading ? (
+              <ActivityIndicator color={COLORS.burgundy} style={{ marginVertical: 12 }} />
+            ) : null}
+
+            {/* Overview Card */}
+            <Card>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <Badge
+                  label={String(viewProduct?.status || 'published').toUpperCase()}
+                  tone={viewProduct?.status === 'published' ? 'emerald' : 'amber'}
+                />
+                <Text style={styles.priceTag}>{formatCurrency(viewProduct?.base_price)}</Text>
+              </View>
+              <Text style={{ fontSize: 12, color: COLORS.muted }}>
+                Form: {viewProduct?.product_form || 'Powder'} • Processing: {viewProduct?.processing_method || 'Solar / Vacuum'}
+              </Text>
+              {viewProduct?.short_description || viewProduct?.description ? (
+                <Text style={{ fontSize: 12, color: COLORS.charcoal, marginTop: 8, lineHeight: 18 }}>
+                  {viewProduct?.description || viewProduct?.short_description}
+                </Text>
+              ) : null}
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+                <Btn
+                  title="Edit Details"
+                  icon="create-outline"
+                  variant="outline"
+                  compact
+                  onPress={() => {
+                    const p = viewProduct;
+                    setViewProduct(null);
+                    if (p) openEditModal(p);
+                  }}
+                  style={{ flex: 1 }}
+                />
+                <Btn
+                  title={`Variants (${(viewProduct?.variants || []).length})`}
+                  icon="pricetags-outline"
+                  variant="secondary"
+                  compact
+                  onPress={() => {
+                    const p = viewProduct;
+                    setViewProduct(null);
+                    if (p) setVariantsProduct(p);
+                  }}
+                  style={{ flex: 1 }}
+                />
+              </View>
+            </Card>
+
+            {/* Multiple Product Images */}
+            <Card>
+              <Text style={styles.sectionLabel}>Product Photos (Multiple Upload)</Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 12 }}>
+                <Btn
+                  title="Take Photo"
+                  icon="camera-outline"
+                  compact
+                  loading={viewImgUploading}
+                  onPress={() => handleUploadMultipleToView('camera')}
+                  style={{ flex: 1 }}
+                />
+                <Btn
+                  title="Add Multi-Photos"
+                  icon="images-outline"
+                  variant="secondary"
+                  compact
+                  loading={viewImgUploading}
+                  onPress={() => handleUploadMultipleToView('gallery')}
+                  style={{ flex: 1 }}
+                />
+              </View>
+
+              {(() => {
+                const allImgs: string[] = [];
+                if (viewProduct?.primary_image) allImgs.push(viewProduct.primary_image);
+                if (Array.isArray(viewProduct?.gallery_images)) {
+                  viewProduct.gallery_images.forEach((u: string) => {
+                    if (u && !allImgs.includes(u)) allImgs.push(u);
+                  });
+                }
+                if (allImgs.length === 0) {
+                  return <Text style={{ fontSize: 12, color: COLORS.subtle }}>No photos uploaded yet.</Text>;
+                }
+                return (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 10 }}>
+                    {allImgs.map((rawUrl, i) => {
+                      const uri = resolveMediaUrl(rawUrl, apiBase);
+                      const isPrimary = rawUrl === viewProduct?.primary_image;
+                      return (
+                        <View key={rawUrl + i} style={{ width: 110, alignItems: 'center' }}>
+                          <View style={[styles.photoPreview, { width: 110, height: 110, marginBottom: 6 }]}>
+                            {uri ? (
+                              <Image source={{ uri }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+                            ) : (
+                              <Ionicons name="image-outline" size={24} color={COLORS.subtle} />
+                            )}
+                          </View>
+                          <View style={{ flexDirection: 'row', gap: 6 }}>
+                            {!isPrimary ? (
+                              <Pressable
+                                onPress={() => {
+                                  const nextGal = allImgs.filter((u) => u !== rawUrl);
+                                  handleSetPrimaryOrRemoveImage(rawUrl, nextGal);
+                                }}
+                                style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8, backgroundColor: COLORS.cream }}
+                              >
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: COLORS.burgundy }}>Primary</Text>
+                              </Pressable>
+                            ) : (
+                              <Badge label="PRIMARY" tone="orange" />
+                            )}
+                            <Pressable
+                              onPress={() => {
+                                const remaining = allImgs.filter((u) => u !== rawUrl);
+                                const nextPrimary = isPrimary ? (remaining[0] || null) : (viewProduct?.primary_image || null);
+                                const nextGal = remaining.filter((u) => u !== nextPrimary);
+                                handleSetPrimaryOrRemoveImage(nextPrimary, nextGal);
+                              }}
+                              style={{ padding: 4 }}
+                            >
+                              <Ionicons name="trash-outline" size={14} color={COLORS.rose} />
+                            </Pressable>
+                          </View>
+                        </View>
+                      );
+                    })}
+                  </ScrollView>
+                );
+              })()}
+            </Card>
+
+            {/* Admin Product Documents */}
+            <Card>
+              <Text style={styles.sectionLabel}>Admin Documents (COA, FSSAI, Artwork)</Text>
+              <Field
+                label="Document Title (Optional)"
+                value={docTitle}
+                onChangeText={setDocTitle}
+                placeholder="e.g., Batch COA or Flipkart Sheet"
+              />
+              <SelectPickerField
+                label="Document Category"
+                value={docCategory}
+                options={[
+                  { value: 'coa', label: 'Lab COA / Quality' },
+                  { value: 'fssai', label: 'FSSAI / Nutrition' },
+                  { value: 'packaging', label: 'Packaging / Artwork' },
+                  { value: 'flipkart', label: 'Flipkart Sheet' },
+                  { value: 'spec', label: 'MSDS / Spec' },
+                  { value: 'general', label: 'General' },
+                ]}
+                onSelect={setDocCategory}
+              />
+              <Btn
+                title="Upload Document(s) from Phone"
+                icon="document-attach-outline"
+                variant="primary"
+                loading={docUploading}
+                onPress={handlePickAndUploadDocument}
+                style={{ marginBottom: 12 }}
+              />
+
+              {(viewProduct?.documents || []).length === 0 ? (
+                <Text style={{ fontSize: 12, color: COLORS.subtle }}>No documents attached to this product yet.</Text>
+              ) : (
+                (viewProduct?.documents || []).map((doc: any) => (
+                  <View
+                    key={doc.id}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      paddingVertical: 8,
+                      borderTopWidth: 1,
+                      borderTopColor: '#F3F4F6',
+                      gap: 8,
+                    }}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: COLORS.charcoal }} numberOfLines={1}>
+                        {doc.title}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: COLORS.muted }}>
+                        {String(doc.category || 'general').toUpperCase()} • {doc.file_name}
+                      </Text>
+                    </View>
+                    <Btn
+                      title="Open"
+                      icon="share-outline"
+                      variant="outline"
+                      compact
+                      onPress={() => handleOpenProductDocument(doc)}
+                    />
+                    <Pressable onPress={() => handleDeleteProductDocument(doc)} style={{ padding: 6 }}>
+                      <Ionicons name="trash-outline" size={16} color={COLORS.rose} />
+                    </Pressable>
+                  </View>
+                ))
+              )}
+            </Card>
           </ScrollView>
         </SafeAreaView>
       </Modal>

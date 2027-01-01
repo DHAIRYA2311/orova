@@ -86,6 +86,11 @@ class Product extends Model
         return $this->hasMany(Review::class)->where('status', 'approved')->orderBy('created_at', 'desc');
     }
 
+    public function documents()
+    {
+        return $this->hasMany(ProductDocument::class)->orderBy('created_at', 'desc');
+    }
+
     public function getAverageRatingAttribute(): float
     {
         $avg = $this->approvedReviews()->avg('rating');
